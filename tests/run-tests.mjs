@@ -20,6 +20,7 @@ import {
   normalizeCountryMode, parseCountryInput, resolveCountry,
   parseProjectTags, recommendProjects, COUNTRY_PROFILES, detectedCountryUpdate, countryRecheckOutcome,
   LANGUAGES, DEFAULT_LANGUAGE, normalizeLanguage, resolveLanguage, BUILTIN_PROJECTS, autoAssignProjects,
+  regionKeyOf, groupMachinesByRegion,
 } from '../src/logic.js';
 import worker from '../src/worker.js';
 import { panelHtml } from '../src/ui.js';
@@ -33,7 +34,7 @@ async function test(name, fn) {
 // ---- D1 适配层（prepare/bind/first/all/run 与 D1 同形）----
 function makeEnv() {
   const db = new DatabaseSync(':memory:');
-  for (const f of ['0001_schema.sql', '0002_quota.sql', '0003_event_sync.sql', '0004_timezone.sql', '0005_timezone_groups.sql', '0006_timezone_utc_only.sql', '0007_os_alive.sql', '0008_country_match.sql', '0009_ip_country_recheck.sql', '0010_country_recheck_button.sql', '0011_auto_projects_language.sql', '0012_machine_sort.sql']) {
+  for (const f of ['0001_schema.sql', '0002_quota.sql', '0003_event_sync.sql', '0004_timezone.sql', '0005_timezone_groups.sql', '0006_timezone_utc_only.sql', '0007_os_alive.sql', '0008_country_match.sql', '0009_ip_country_recheck.sql', '0010_country_recheck_button.sql', '0011_auto_projects_language.sql', '0012_machine_sort.sql', '0013_region_detail.sql']) {
     db.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8'));
   }
   const DB = {
@@ -805,15 +806,15 @@ await test('手动改存活天数往返一致且只改这一台', async () => {
   const list2 = await (await call(env, '/api/machines', { headers: { cookie } })).json();
   assert.equal(list2.machines.find((m) => m.id === machineA).alive_days, 18);
 });
-await test('卡片顺序：∞ 无限期在存活标签之前，带 OS 图标与 Oracle 标记', () => {
+await test('实例行顺序：∞ 无限期在存活标签之前，带 OS 图标、无 Oracle 标记', () => {
   const html = panelHtml();
-  const card = html.slice(html.indexOf('function machineCard'));
+  const card = html.slice(html.indexOf('function aliveMeta'));
   assert.ok(card.indexOf('∞ 无限期') > 0);
   assert.ok(card.indexOf('∞ 无限期') < card.indexOf('alive_label'), '无限期 pill 必须在存活之前');
   assert.ok(html.includes('function osIcon('));
   assert.ok(html.includes('osIcon(m.os_pretty)'), '系统文字前要有 OS 图标');
-  assert.ok(html.includes('data:image/png;base64,'), 'Oracle 标记用官方图样');
-  assert.ok(html.includes('data-alive-save'), '卡片要有存活天数手动改+保存');
+  assert.ok(!html.includes('ORACLE_MARK'), '实例前面不加 Oracle 标记（Alex 2026-12-21）');
+  assert.ok(html.includes('data-alive-save'), '详情页要有存活天数手动改+保存');
   const agent = readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8');
   assert.ok(agent.includes('/etc/os-release') && agent.includes('PRETTY_NAME'));
   assert.ok(agent.includes('os_pretty'));
@@ -1260,7 +1261,7 @@ await test('板块顺序：网站语言与内容风格紧跟项目池之下', ()
   assert.ok(idx.every(i=>i>=0));
   assert.deepEqual(idx, [...idx].sort((a,b)=>a-b));
 });
-await test('机器手动排序：保存顺序往返一致，照 vpscf 长按手感', async () => {
+await test('机器手动排序（旧接口保留）：保存顺序往返一致，照 vpscf 长按手感', async () => {
   const list = async () => (await (await call(env,'/api/machines',{headers:{cookie}})).json()).machines.map(m=>m.id);
   const before = await list();
   assert.ok(before.length >= 2);
@@ -1273,8 +1274,8 @@ await test('机器手动排序：保存顺序往返一致，照 vpscf 长按手�
   assert.equal((await list()).length, before.length);
   await call(env,'/api/machines/order',post({order:before},{cookie}));
   const html = panelHtml('Oracle实例闲置管家');
-  for (const k of ['id="sortBtn"','id="sortExit"','拖动卡片调整顺序，松手自动保存；点任意卡片退出',
-    '},550)','touch-action:pinch-zoom','gesturestart','suppressCardClickUntil','/api/machines/order','animation:jiggle'])
+  for (const k of ['id="sortBtn"','id="sortExit"','拖动区域卡片调整顺序，松手自动保存；轻点任意处退出',
+    '},550)','touch-action:pinch-zoom','gesturestart','suppressCardClickUntil','/api/regions/order','animation:jiggle'])
     assert.ok(html.includes(k), '缺少排序手感 '+k);
 });
 await test('主屏幕图标与 manifest：路由、PNG、名称、页面引用齐全', async () => {
@@ -1299,9 +1300,99 @@ await test('主屏幕图标与 manifest：路由、PNG、名称、页面引用�
   const html = panelHtml();
   for (const needle of ['rel="apple-touch-icon"','/apple-touch-icon.png',
       'rel="manifest"','/manifest.webmanifest','rel="icon"','theme-color',
-      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.5'])
+      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.6'])
     assert.ok(html.includes(needle), '页面缺少 ' + needle);
 });
+
+await test('区域分组：ARM 第一、AMD 按添加先后、无 ARM 时 AMD 添加序、兜底组', () => {
+  const ms = [
+    { id: 'a1', arch: 'AMD', region_name: '圣何塞', region_code: 'us-sanjose-1', region_country: 'US', created_at: '2026-01-01' },
+    { id: 'a2', arch: 'ARM', region_name: '圣何塞', region_code: 'us-sanjose-1', region_country: 'US', created_at: '2026-01-03' },
+    { id: 'a3', arch: 'AMD', region_name: '圣何塞', region_code: 'us-sanjose-1', region_country: 'US', created_at: '2026-01-02' },
+    { id: 'b1', arch: 'AMD', region_name: '凤凰城', region_code: 'us-phoenix-1', region_country: 'US', created_at: '2026-01-04' },
+    { id: 'b2', arch: 'AMD', region_name: '凤凰城', region_code: 'us-phoenix-1', region_country: 'US', created_at: '2026-01-05' },
+    { id: 'c1', arch: 'AMD', created_at: '2026-01-06', detected_country: 'JP' },
+  ];
+  const g = groupMachinesByRegion(ms);
+  assert.equal(g[0].name, '圣何塞'); assert.equal(g[0].country, 'US');
+  assert.deepEqual(g[0].machines.map((x) => x.id), ['a2', 'a1', 'a3'], 'ARM 第一，后面 AMD 按添加先后');
+  assert.deepEqual(g[1].machines.map((x) => x.id), ['b1', 'b2'], '无 ARM 时 AMD 按添加先后');
+  assert.equal(g[2].name, '未分区域'); assert.equal(g[2].country, 'JP', '兜底组国旗用识别国家');
+  const reordered = groupMachinesByRegion(ms, ['us-phoenix-1', 'us-sanjose-1']);
+  assert.deepEqual(reordered.map((x) => x.key), ['us-phoenix-1', 'us-sanjose-1', '__unassigned__'], '区域顺序按持久化排序');
+  assert.equal(regionKeyOf({ region_name: '圣何塞' }), '圣何塞');
+  assert.equal(regionKeyOf({}), '__unassigned__');
+});
+await test('区域排序持久化 + 添加机器带区域 + 详情数据往返', async () => {
+  const env4 = makeEnv();
+  let r = await call(env4, '/api/login', post({ password: 'test-password' }));
+  const c4 = r.headers.get('set-cookie').split(';')[0];
+  const add = (body) => call(env4, '/api/machines', post(body, { cookie: c4 }));
+  r = await add({ name: '圣何塞AMD', account_type: 'free', region_name: '圣何塞', region_code: 'us-sanjose-1', region_country: 'US' });
+  assert.equal(r.status, 201); const m1 = await r.json();
+  const tok1 = m1.install_command.match(/--token (\S+)/)[1];
+  r = await add({ name: '圣何塞ARM', account_type: 'upgraded', region_name: '圣何塞', region_code: 'us-sanjose-1', region_country: 'US' });
+  const m2 = await r.json();
+  r = await add({ name: '凤凰城AMD', account_type: 'free', region_name: '凤凰城', region_code: 'us-phoenix-1', region_country: 'US' });
+  const m3 = await r.json();
+  r = await add({ name: '坏区域国家', account_type: 'free', region_country: 'XX' });
+  assert.equal(r.status, 400, '区域国家填错拒绝且不建机器');
+  // 小管家同步上报架构与详情运行数据
+  const sync = (tok, body) => call(env4, '/api/agent/sync',
+    post({ event: 'install', ...body }, { authorization: `Bearer ${tok}` }));
+  await sync(tok1, { arch: 'AMD', cpu_cores: 1, ram_mb: 1024, os_pretty: 'Ubuntu 24.04.1 LTS',
+    kernel: '6.8.0-1013-oracle', cpu_percent: 23.5, mem_used_mb: 512,
+    disk_used_gb: 41, disk_total_gb: 200, load_avg: 0.62, uptime_days: 37 });
+  const tok2 = m2.install_command.match(/--token (\S+)/)[1];
+  await sync(tok2, { arch: 'ARM', cpu_cores: 4, ram_mb: 24576, os_pretty: 'Ubuntu 24.04.1 LTS', kernel: '6.8.0-1013-oracle' });
+  let list = await (await call(env4, '/api/machines', { headers: { cookie: c4 } })).json();
+  assert.equal(list.regions.length, 2);
+  assert.equal(list.regions[0].name, '圣何塞'); assert.equal(list.regions[0].country, 'US');
+  assert.deepEqual(list.regions[0].machine_ids, [m2.id, m1.id], '区域内 ARM 第一');
+  const v1 = list.machines.find((x) => x.id === m1.id);
+  assert.equal(v1.cpu_percent, 23.5); assert.equal(v1.mem_used_mb, 512);
+  assert.equal(v1.disk_total_gb, 200); assert.equal(v1.load_avg, 0.62);
+  assert.equal(v1.region_key, 'us-sanjose-1');
+  assert.ok(Array.isArray(v1.recent_tasks), '详情页要有最近任务');
+  // 区域顺序保存后往返一致
+  r = await call(env4, '/api/regions/order', post({ order: ['us-phoenix-1', 'us-sanjose-1'] }, { cookie: c4 }));
+  assert.equal(r.status, 200);
+  list = await (await call(env4, '/api/machines', { headers: { cookie: c4 } })).json();
+  assert.deepEqual(list.regions.map((g) => g.key), ['us-phoenix-1', 'us-sanjose-1']);
+  assert.deepEqual(list.region_order, ['us-phoenix-1', 'us-sanjose-1']);
+  // 详情页开关立即保存：拨一台，另一台不受影响，刷新往返一致
+  const patch = (id, body) => call(env4, `/api/machines/${id}/settings`,
+    { method: 'PATCH', headers: { 'content-type': 'application/json', cookie: c4 }, body: JSON.stringify(body) });
+  r = await patch(m1.id, { dev_enabled: 0, traffic_enabled: 1, auto_match: 0 });
+  assert.equal(r.status, 200);
+  const saved = (await r.json()).machine;
+  assert.equal(saved.dev_enabled, 0); assert.equal(saved.traffic_enabled, 1); assert.equal(saved.auto_match, 0);
+  list = await (await call(env4, '/api/machines', { headers: { cookie: c4 } })).json();
+  const after1 = list.machines.find((x) => x.id === m1.id);
+  const after2 = list.machines.find((x) => x.id === m2.id);
+  assert.equal(after1.dev_enabled, 0); assert.equal(after1.traffic_enabled, 1);
+  assert.equal(after2.dev_enabled, 1, '一台的开关不能影响另一台');
+  assert.equal(after2.traffic_enabled, 0);
+  assert.equal(after2.auto_match, 1);
+  r = await patch(m1.id, { dev_enabled: 1, traffic_enabled: 0, auto_match: 1 });
+  assert.equal((await r.json()).machine.dev_enabled, 1, '拨回来往返一致');
+});
+await test('首页区域分组与详情页界面：国旗、无 Oracle 标记、点实例进详情、开关立即保存', () => {
+  const html = panelHtml();
+  for (const k of ['region-card', 'flagSvg', 'data-region-key', 'data-open-detail',
+    'detailHtml', '运行情况', '今日出站 / 入站', '网站与项目', '开关拨动立即保存',
+    '已立即保存，下次同步时机器生效', 'arch-arm', 'arch-amd', '∞ 无限期',
+    'id="new-region"', 'id="detail-back"'])
+    assert.ok(html.includes(k), '界面缺少 ' + k);
+  assert.ok(!html.includes('ORACLE_MARK'), '实例前面不加 Oracle 标记');
+  const row = html.slice(html.indexOf('function instanceRow'), html.indexOf('function regionCard'));
+  assert.ok(row.indexOf('dot') < row.indexOf('inst-name'), '绿点在名字前');
+  assert.ok(row.indexOf('∞ 无限期') >= 0 || row.includes('aliveMeta'), '无限期在存活天数前');
+  const agent = readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8');
+  assert.ok(agent.includes('detect_cpu_percent') && agent.includes('cpu_percent'), '小管家上报详情运行数据');
+  assert.ok(agent.includes('v1.0.6'));
+});
+
 
 console.log(`\n结果：${passed} 通过，${failed} 失败`);
 process.exit(failed ? 1 : 0);

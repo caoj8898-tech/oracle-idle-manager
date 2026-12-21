@@ -9,7 +9,7 @@
 # 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
 set -u
 
-VERSION="v1.0.5"
+VERSION="v1.0.6"
 INSTALL_DIR="/opt/idle-agent"
 CONF="$INSTALL_DIR/agent.conf"
 CACHE="$INSTALL_DIR/config.cache"      # 上次同步拿到的配置，本地任务照它跑
@@ -139,6 +139,26 @@ check_public_ip_country() {
 # 月差分以 UTC 月初计数为基准，不看实例本地时区）。
 net_totals_gb() { echo "0 0 0"; }
 
+# 详情页运行情况（同步时上报快照，面板显示上次同步数据）：
+# CPU 占用（/proc/stat 两次采样）、已用内存、磁盘、负载、运行天数。
+# 读不到就报空字符串，面板保留旧值/显示待同步，不编造。
+detect_cpu_percent() {
+  local a b
+  a=$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8, $5}' /proc/stat 2>/dev/null)
+  read -t 1 _ < /dev/null 2>/dev/null || true
+  b=$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8, $5}' /proc/stat 2>/dev/null)
+  awk -v a="$a" -v b="$b" 'BEGIN{split(a,x," ");split(b,y," ");t=y[1]-x[1];i=y[2]-x[2];
+    if(t>0) printf "%.1f", (t-i)/t*100}'
+}
+detect_mem_used_mb() {
+  awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END{if(t&&a) printf "%d", (t-a)/1024}' /proc/meminfo 2>/dev/null
+}
+detect_disk_gb() { # 输出 "已用 总量"（GB，根分区）
+  df -k / 2>/dev/null | awk 'NR==2{printf "%.1f %.1f", $3/1048576, $2/1048576}'
+}
+detect_load_avg() { awk '{print $1}' /proc/loadavg 2>/dev/null; }
+detect_uptime_days() { awk '{printf "%.1f", $1/86400}' /proc/uptime 2>/dev/null; }
+
 # ---------- 同步（唯一的网络出口）----------
 syncs_today() {
   local day count
@@ -177,18 +197,24 @@ sync_once() {
     return 1
   fi
   local arch cpu ram up down month results body resp os_pretty kernel
+  local cpu_pct mem_used disk_used disk_total load_avg uptime_days
   arch="$(detect_arch)"; cpu="$(detect_cpu)"; ram="$(detect_ram_mb)"
   os_pretty="$(json_escape "$(detect_os_pretty)")"; kernel="$(json_escape "$(detect_kernel)")"
   read -r up down month <<EOF
 $(net_totals_gb)
 EOF
+  cpu_pct="$(detect_cpu_percent)"; mem_used="$(detect_mem_used_mb)"
+  read -r disk_used disk_total <<EOF
+$(detect_disk_gb)
+EOF
+  load_avg="$(detect_load_avg)"; uptime_days="$(detect_uptime_days)"
   load_cache
   local recheck_done=0
   PUBLIC_IP=""; IP_CHANGED=0; COUNTRY_CHECK_OK=0
   load_ip_cache; DETECTED_COUNTRY="$CACHED_COUNTRY"
   if [ "$event" = "install" ] || [ "$want_recheck" = "recheck" ] || [ "$RECHECK_COUNTRY" = "1" ]; then check_public_ip_country; recheck_done=1; fi
   results="$(queued_results_json)"
-  body="{\"event\":\"$event\",\"arch\":\"$arch\",\"cpu_cores\":$cpu,\"ram_mb\":$ram,\"os_pretty\":\"$os_pretty\",\"kernel\":\"$kernel\",\"detected_country\":\"$DETECTED_COUNTRY\",\"public_ip\":\"$PUBLIC_IP\",\"ip_changed\":$([ "$IP_CHANGED" = 1 ] && echo true || echo false),\"country_check_ok\":$([ "$COUNTRY_CHECK_OK" = 1 ] && echo true || echo false),\"country_recheck_done\":$([ "$recheck_done" = 1 ] && echo true || echo false),\"today_up_gb\":$up,\"today_down_gb\":$down,\"month_out_gb\":$month,\"utc_month\":\"$(utc_month_key)\",\"task_results\":[$results]}"
+  body="{\"event\":\"$event\",\"arch\":\"$arch\",\"cpu_cores\":$cpu,\"ram_mb\":$ram,\"os_pretty\":\"$os_pretty\",\"kernel\":\"$kernel\",\"detected_country\":\"$DETECTED_COUNTRY\",\"public_ip\":\"$PUBLIC_IP\",\"ip_changed\":$([ "$IP_CHANGED" = 1 ] && echo true || echo false),\"country_check_ok\":$([ "$COUNTRY_CHECK_OK" = 1 ] && echo true || echo false),\"country_recheck_done\":$([ "$recheck_done" = 1 ] && echo true || echo false),\"today_up_gb\":$up,\"today_down_gb\":$down,\"month_out_gb\":$month,\"cpu_percent\":${cpu_pct:-null},\"mem_used_mb\":${mem_used:-null},\"disk_used_gb\":${disk_used:-null},\"disk_total_gb\":${disk_total:-null},\"load_avg\":${load_avg:-null},\"uptime_days\":${uptime_days:-null},\"utc_month\":\"$(utc_month_key)\",\"task_results\":[$results]}"
   resp="$(curl -fsS -X POST -H "Authorization: Bearer $AGENT_TOKEN" \
     -H 'content-type: application/json' -d "$body" "$PANEL_URL/api/agent/sync")" || {
     echo "同步失败，结果保留在本地队列，本地任务不受影响。"

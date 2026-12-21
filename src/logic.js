@@ -819,3 +819,68 @@ export function autoAssignProjects({ machineId, ramMb, language, count = 2, proj
     .sort((a, b) => b.score - a.score || a.h - b.h)
     .slice(0, Math.max(1, count)).map((x) => x.p);
 }
+
+// ---- 区域分组（Alex 2026-12-21 确认效果图）----
+// 首页按区域分组，区域标题前显示对应国家国旗。区域内顺序固定：
+// ARM 第一，后面 AMD 按添加先后；没有 ARM 时 AMD 按添加先后。
+// 区域内不可手动排序，手动排序只调区域之间的顺序（长按区域卡片
+// 抖动拖动，照 vps-panel-cf 手感），区域顺序持久化。
+// 没填区域的机器归到兜底组「未分区域」，国旗用生效/识别国家。
+export function regionKeyOf(m) {
+  const code = String(m?.region_code || '').trim();
+  if (code) return code;
+  const name = String(m?.region_name || '').trim();
+  if (name) return name;
+  return '__unassigned__';
+}
+export function sanitizeRegionText(v, maxLen = 40) {
+  return sanitizeOsText(v, maxLen);
+}
+function archRank(m) {
+  const a = String(m?.arch || '').toUpperCase();
+  if (a === 'ARM') return 0;
+  if (a === 'AMD') return 1;
+  return 2; // 待识别排最后，识别后自动归位
+}
+// machines 需带 created_at（添加先后）；regionOrder 是持久化的区域键顺序。
+export function groupMachinesByRegion(machines, regionOrder = []) {
+  const groups = new Map();
+  for (const m of Array.isArray(machines) ? machines : []) {
+    const key = regionKeyOf(m);
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        name: String(m.region_name || '').trim() || (key === '__unassigned__' ? '未分区域' : key),
+        code: String(m.region_code || '').trim(),
+        country: parseCountryInput(m.region_country)
+          || parseCountryInput(m.country_match?.effective_country)
+          || parseCountryInput(m.detected_country)
+          || parseCountryInput(m.country_code) || '',
+        machines: [],
+      });
+    }
+    const g = groups.get(key);
+    if (!g.country) {
+      g.country = parseCountryInput(m.region_country)
+        || parseCountryInput(m.country_match?.effective_country)
+        || parseCountryInput(m.detected_country)
+        || parseCountryInput(m.country_code) || '';
+    }
+    g.machines.push(m);
+  }
+  for (const g of groups.values()) {
+    g.machines.sort((a, b) =>
+      archRank(a) - archRank(b)
+      || String(a.created_at || '').localeCompare(String(b.created_at || ''))
+      || String(a.id || '').localeCompare(String(b.id || '')));
+  }
+  const order = Array.isArray(regionOrder) ? regionOrder : [];
+  const rank = (key) => {
+    const i = order.indexOf(key);
+    return i >= 0 ? i : order.length + 1;
+  };
+  // 同一毫秒添加时靠 Map 插入顺序（即机器列表顺序）稳定排序，不按字母乱序。
+  return [...groups.values()].sort((a, b) =>
+    rank(a.key) - rank(b.key)
+    || String(a.machines[0]?.created_at || '').localeCompare(String(b.machines[0]?.created_at || '')));
+}

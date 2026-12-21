@@ -23,7 +23,7 @@ export function panelHtml() {
   header{padding:20px 16px 8px;max-width:1100px;margin:auto}
   h1{font-size:28px;margin:0} .sub{color:var(--muted);font-size:13px;margin-top:4px}
   main{max-width:1100px;margin:auto;padding:12px 16px 40px}
-  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px;position:relative}
+  .grid{display:block;position:relative}
   .drop-ph{border:2px dashed #b9c4cf;border-radius:16px;background:rgba(43,52,64,.05);box-sizing:border-box}
   body.dragging .card{animation:none}
   .gearbtn{width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;color:#3a7cc0;background:var(--card);border:1px solid #c9d8e6;border-radius:999px;cursor:pointer;padding:0}
@@ -32,12 +32,12 @@ export function panelHtml() {
   .sortbar{display:none;background:#dbeafe;color:#1e40af;border-radius:10px;padding:8px 13px;font-size:13px;margin:0 0 12px}
   body.editing .sortbar{display:flex;align-items:center;justify-content:space-between;gap:10px}
   .sortexit{flex:none;font-size:13px;font-weight:600;color:#fff;background:#2563eb;border:0;border-radius:999px;padding:5px 14px;cursor:pointer}
-  body.editing #machines .card{animation:jiggle .35s ease-in-out infinite;cursor:grab;touch-action:pinch-zoom;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
-  body.editing #machines .card.dragging{animation:none;cursor:grabbing;box-shadow:0 10px 24px rgba(30,50,80,.25);opacity:.96;position:relative;z-index:5;will-change:transform}
+  body.editing #machines .region-card{animation:jiggle .35s ease-in-out infinite;cursor:grab;touch-action:pinch-zoom;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+  body.editing #machines .region-card.dragging{animation:none;cursor:grabbing;box-shadow:0 10px 24px rgba(30,50,80,.25);opacity:.96;position:relative;z-index:5;will-change:transform}
   body.editing .grip{display:inline-block}
   .grip{display:none;color:#9fb0c0;font-size:15px;letter-spacing:1px}
   @keyframes jiggle{0%{transform:rotate(-.5deg)}50%{transform:rotate(.5deg)}100%{transform:rotate(-.5deg)}}
-  @media (max-width:480px){.grid{grid-template-columns:1fr} h1{font-size:24px}}
+  @media (max-width:480px){h1{font-size:24px}}
   .card{background:var(--card);border-radius:16px;padding:16px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
   .card h2{font-size:18px;margin:0 0 2px} .badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;background:var(--line);color:var(--muted);margin-right:6px}
   .row{display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-top:1px solid var(--line);font-size:15px}
@@ -82,6 +82,31 @@ export function panelHtml() {
   .sheet .handle{width:40px;height:5px;border-radius:3px;background:var(--line);margin:4px auto 12px}
   .sheet button.opt{display:flex;justify-content:space-between;width:100%;background:none;color:var(--text);padding:13px 4px;border-top:1px solid var(--line);border-radius:0;font-size:16px;text-align:left}
   .sheet button.opt .check{color:var(--blue);font-weight:700}
+  .region-card{background:var(--card);border-radius:18px;padding:14px 14px 8px;margin-top:14px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+  .region-head{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:10px}
+  .region-left{display:flex;align-items:center;gap:9px}
+  .flagimg{width:27px;height:auto;border-radius:3px;display:block;box-shadow:0 0 0 1px rgba(0,0,0,.08)}
+  .region-name{font-size:18px;font-weight:700}
+  .region-code{color:var(--muted);font-size:12px;margin-top:2px}
+  .region-count{background:#eef4ff;color:#0a66ff;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600}
+  body.dark .region-count{background:#12325e;color:#7ab8ff}
+  .inst{padding:12px 2px;border-bottom:1px solid var(--line);cursor:pointer}
+  .inst:last-child{border-bottom:0}
+  .inst-head{display:flex;align-items:center;gap:7px}
+  .dot{width:9px;height:9px;border-radius:50%;background:#2fbf71;flex:none}
+  .dot.off{background:#c7c7cc}
+  .inst-name{font-weight:700;font-size:15px}
+  .arch-badge{display:inline-block;border-radius:5px;padding:1px 6px;font-size:11px;font-weight:700}
+  .arch-arm{background:#e7f6ec;color:#12805c}.arch-amd{background:#fff1e5;color:#c2570a}
+  .inst .osline{display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .inst-meta{color:var(--muted);font-size:12px;margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+  .inf{background:#eef4ff;color:#0a66ff;border-radius:999px;padding:1px 7px;font-weight:600}
+  body.dark .inf{background:#12325e;color:#7ab8ff}
+  .backlink{color:var(--blue);font-size:15px;background:none;padding:4px 0}
+  .detail-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .stat .lab{color:var(--muted);font-size:12px}
+  .stat .val{font-size:19px;font-weight:700;margin-top:2px}
+  .stat .val small{font-size:12px;color:var(--muted);font-weight:400}
   footer{text-align:center;color:var(--muted);font-size:12px;padding:0 16px 28px}
 </style>
 </head>
@@ -111,8 +136,9 @@ export function panelHtml() {
     <div class="banner paused" id="paused-banner">任务总开关已暂停。暂停将在每台机器下次任务结束同步时生效（正在跑的任务不会被打断），之后本地不再开始新任务；恢复同样在下次同步时生效。机器和数据都保留。</div>
     <p class="muted">平时小管家在本地静默跑定时任务，不向面板发定时请求；只有打开面板时才拉最新快照，数据截至每台机器上次任务同步。 <button class="ghost" id="refresh-btn">手动刷新</button></p>
     <p class="muted">任务固定按 UTC 白天运行，不分区域时区：UTC 07:30~20:00 之间启动（北京时间 15:30~次日 04:00），带随机延迟错开；UTC 凌晨 00:00~07:00 不运行（北京时间 08:00~15:00），长任务最晚 22:30 UTC 停下。面板时间按北京时间显示，流量账期恒按 UTC 自然月。</p>
-    <div class="sortbar" id="sortbar"><span>拖动卡片调整顺序，松手自动保存；点任意卡片退出</span><button class="sortexit" id="sortExit" type="button">退出排序</button></div>
+    <div class="sortbar" id="sortbar"><span>拖动区域卡片调整顺序，松手自动保存；轻点任意处退出</span><button class="sortexit" id="sortExit" type="button">退出排序</button></div>
     <div class="grid" id="machines"></div>
+    <section id="detail" hidden></section>
 
     <section class="card" style="margin-top:14px">
       <h2>添加闲置机</h2>
@@ -123,6 +149,12 @@ export function panelHtml() {
       </div>
       <label>机器名字</label>
       <input type="text" id="new-name" placeholder="比如 闲置机1">
+      <label>区域（如 圣何塞 / 凤凰城，首页按区域分组）</label>
+      <input type="text" id="new-region" placeholder="比如 圣何塞">
+      <label>区域代码（可选，如 us-sanjose-1）</label>
+      <input type="text" id="new-region-code" placeholder="比如 us-sanjose-1">
+      <label>区域国家（可选，如 US，区域标题前显示国旗）</label>
+      <input type="text" id="new-region-country" placeholder="比如 US / JP，留空按识别国家">
       <label>注册国家（可选，不确定就留空，之后自动识别或再填）</label>
       <input type="text" id="new-country" placeholder="比如 US / JP / 美国 / 日本，留空=自动识别">
       <p><button id="add-btn">添加并生成安装命令</button></p>
@@ -184,7 +216,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.5</footer>
+<footer>Oracle实例闲置管家 v1.0.6</footer>
 <div class="toast" id="toast"></div>
 <script>
 const $=s=>document.querySelector(s);
@@ -228,7 +260,7 @@ document.querySelectorAll('#account-type button').forEach(b=>b.onclick=()=>{
 });
 const SWITCHES=[['site_enabled','网站'],['dev_enabled','开发任务'],['traffic_enabled','流量任务'],['monitor_enabled','监测']];
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-// OS 图标与 Oracle 标记照搬 vps-panel-cf（官方图样裁剪版，只缩放不改形）。
+// OS 图标照搬 vps-panel-cf（官方图样，只缩放不改形）；实例前不加 Oracle 标记。
 function osIcon(os) {
     var o = String(os || "").toLowerCase();
     var st = 'width="16" height="16" viewBox="0 0 24 24" style="vertical-align:-2px;margin-right:4px"';
@@ -244,7 +276,6 @@ function osIcon(os) {
     if (o.indexOf("oracle") >= 0 || o.indexOf("red hat") >= 0 || o.indexOf("rhel") >= 0) return '<svg ' + st + '><circle cx="12" cy="12" r="9.5" fill="none" stroke="#c74634" stroke-width="2.6"/></svg>';
     return '<svg ' + st + '><rect x="5" y="4" width="14" height="11" rx="1.5" fill="#333e4d"/><rect x="6.8" y="5.8" width="10.4" height="7.4" fill="#a8c8e8"/><rect x="3" y="16.5" width="18" height="2.6" rx="1.3" fill="#7a8794"/></svg>';
   }
-const ORACLE_MARK='<span title="Oracle" style="display:inline-flex;align-items:center;flex:none;line-height:1"><img src="data:image/png;base64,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" alt="ORACLE" width="28" height="28" style="display:block"></span>';
 function countrySection(m){
   const cm=m.country_match||{};
   const modes=[['auto','自动识别'],['manual','手动输入'],['off','不指定']];
@@ -270,33 +301,182 @@ function countrySection(m){
     '<div class="country-edit"><input type="text" data-country-input="'+m.id+'" value="'+esc(m.country_code||'')+'" placeholder="手动国家：US / JP / 美国…，清空=不填">'+
     '<button class="ghost" data-country-save="'+m.id+'">保存</button></div>';
 }
-function machineCard(m){
-  const p=m.progress;
-  return '<article class="card" data-id="'+m.id+'"><h2 style="display:flex;align-items:center;gap:7px"><span class="grip">⠿</span>'+esc(m.name)+ORACLE_MARK+'</h2>'+
-  '<div><span class="badge">'+(m.account_type==='upgraded'?'升级号':'免费号')+'</span>'+
-  '<span class="badge">'+esc(m.arch||'待识别')+'</span><span class="badge">'+esc(m.speed_label)+'</span></div>'+
-  '<div class="osline">'+osIcon(m.os_pretty)+esc(m.os_pretty||'系统待同步识别')+
-    (m.arch?' · '+esc(m.arch):'')+(m.kernel?' · 内核 '+esc(m.kernel):'')+'</div>'+
-  '<div class="tagrow"><span class="badge">∞ 无限期</span>'+
-    (m.alive_label?'<span class="badge">'+esc(m.alive_label)+'</span>':'')+'</div>'+
-  '<div class="muted">任务固定 UTC 白天 07:30~20:00 启动（'+esc(m.window_beijing)+'），UTC 凌晨 00:00~07:00 不运行</div>'+
-  '<div class="row"><span>今天上传 / 下载</span><span>'+m.today_up_gb+' GB / '+m.today_down_gb+' GB</span></div>'+
-  '<div class="row"><span>本月出站</span><span>'+p.usedGB+' / '+p.targetGB+' GB（'+p.percent+'%）</span></div>'+
+
+// 区域国旗：区域对应国家，尺寸圆角照 vps-panel-cf。
+function flagSvg(code){
+  const c=String(code||'').toUpperCase();
+  const wrap=(inner)=>'<svg class="flagimg" viewBox="0 0 27 15" role="img" aria-label="'+esc(c)+'">'+inner+'</svg>';
+  const stripes=(colors)=>colors.map((col,i)=>'<rect y="'+(i*15/colors.length)+'" width="27" height="'+(15/colors.length+0.05)+'" fill="'+col+'"/>').join('');
+  const vstripe=(colors)=>colors.map((col,i)=>'<rect x="'+(i*27/colors.length)+'" width="'+(27/colors.length+0.05)+'" height="15" fill="'+col+'"/>').join('');
+  if(c==='US'){let rows='';for(let r=0;r<4;r++)for(let col=0;col<5;col++)rows+='<circle cx="'+(1.3+col*2.1)+'" cy="'+(1.2+r*1.9)+'" r=".55" fill="#fff"/>';
+    return wrap('<rect width="27" height="15" fill="#fff"/>'+[0,1,2,3,4,5,6].map(i=>'<rect y="'+(i*2.31)+'" width="27" height="1.16" fill="#b22234"/>').join('')+'<rect width="11" height="8.08" fill="#3c3b6e"/>'+rows);}
+  if(c==='JP')return wrap('<rect width="27" height="15" fill="#fff"/><circle cx="13.5" cy="7.5" r="3.4" fill="#bc002d"/>');
+  if(c==='KR')return wrap('<rect width="27" height="15" fill="#fff"/><path d="M13.5 3.6a3.9 3.9 0 0 1 0 7.8 1.95 1.95 0 0 1 0-3.9 1.95 1.95 0 0 0 0-3.9z" fill="#cd2e3a"/><path d="M13.5 11.4a3.9 3.9 0 0 1 0-7.8 1.95 1.95 0 0 1 0 3.9 1.95 1.95 0 0 0 0 3.9z" fill="#0047a0"/>');
+  if(c==='SG')return wrap(stripes(['#ef3340','#fff'])+'<circle cx="5" cy="3.7" r="2.2" fill="#fff"/><circle cx="6" cy="3.7" r="1.9" fill="#ef3340"/>');
+  if(c==='GB')return wrap('<rect width="27" height="15" fill="#012169"/><path d="M0 0l27 15M27 0L0 15" stroke="#fff" stroke-width="3"/><path d="M0 0l27 15M27 0L0 15" stroke="#c8102e" stroke-width="1.2"/><path d="M13.5 0v15M0 7.5h27" stroke="#fff" stroke-width="5"/><path d="M13.5 0v15M0 7.5h27" stroke="#c8102e" stroke-width="3"/>');
+  if(c==='DE')return wrap(stripes(['#000','#dd0000','#ffce00']));
+  if(c==='FR')return wrap(vstripe(['#0055a4','#fff','#ef4135']));
+  if(c==='NL')return wrap(stripes(['#ae1c28','#fff','#21468b']));
+  if(c==='IT')return wrap(vstripe(['#009246','#fff','#ce2b37']));
+  if(c==='ES')return wrap(stripes(['#aa151b','#f1bf00','#f1bf00','#aa151b']));
+  if(c==='AU'||c==='NZ')return wrap('<rect width="27" height="15" fill="#00247d"/><circle cx="20" cy="4" r="1" fill="#fff"/><circle cx="22" cy="8" r="1" fill="#fff"/><circle cx="19" cy="11" r="1" fill="#fff"/><circle cx="7" cy="11" r="1.4" fill="#fff"/>');
+  if(c==='CA')return wrap(vstripe(['#d80621','#fff','#d80621'])+'<path d="M13.5 3l1.2 2.6 2-.8-1 2.4 2.2.6-2.6 1.4.4 2.3-2.2-1.4-2.2 1.4.4-2.3L9.1 8.2l2.2-.6-1-2.4 2 .8z" fill="#d80621"/>');
+  if(c==='IN')return wrap(stripes(['#ff9933','#fff','#138808'])+'<circle cx="13.5" cy="7.5" r="1.7" fill="none" stroke="#000080" stroke-width=".7"/>');
+  if(c==='CN')return wrap('<rect width="27" height="15" fill="#de2910"/><path d="M5 2l.8 2.4H8.3L6.3 5.9l.8 2.4L5 6.8 2.9 8.3l.8-2.4-2-1.5h2.5z" fill="#ffde00"/>');
+  if(c==='HK')return wrap('<rect width="27" height="15" fill="#de2910"/><circle cx="13.5" cy="7.5" r="3" fill="#fff"/>');
+  if(c==='TW')return wrap('<rect width="27" height="15" fill="#fe0000"/><rect width="13.5" height="7.5" fill="#000095"/><circle cx="6.7" cy="3.7" r="2" fill="#fff"/>');
+  if(c==='BR')return wrap('<rect width="27" height="15" fill="#009739"/><path d="M13.5 1.5L25 7.5 13.5 13.5 2 7.5z" fill="#fedD00"/><circle cx="13.5" cy="7.5" r="2.6" fill="#012169"/>');
+  if(c==='CH')return wrap('<rect width="27" height="15" fill="#da291c"/><path d="M11.5 3h4v3h3.5v3H15.5v3h-4V9H8V6h3.5z" fill="#fff"/>');
+  if(c==='SE')return wrap('<rect width="27" height="15" fill="#006aa7"/><path d="M8 0h3.4v15H8zM0 5.8h27v3.4H0z" fill="#fecc00"/>');
+  if(c==='AE')return wrap(stripes(['#00732f','#fff','#000'])+'<path d="M0 0h8L4 7.5 8 15H0z" fill="#ff0000"/>');
+  if(c==='IL')return wrap('<rect width="27" height="15" fill="#fff"/><rect y="2" width="27" height="2.2" fill="#0038b8"/><rect y="10.8" width="27" height="2.2" fill="#0038b8"/><path d="M13.5 4.8l2.3 4h-4.6zM13.5 10.2l-2.3-4h4.6z" fill="none" stroke="#0038b8" stroke-width=".7"/>');
+  if(c==='ZA')return wrap(stripes(['#e03c31','#fff','#001489'])+'<path d="M0 0l10 7.5L0 15z" fill="#007749"/>');
+  if(c==='MY')return wrap(stripes(['#cc0001','#fff','#cc0001','#fff','#cc0001','#fff','#cc0001'])+'<rect width="13.5" height="8.6" fill="#010066"/><circle cx="5" cy="4.3" r="2.4" fill="#fc0"/><circle cx="6.2" cy="4.3" r="2.1" fill="#010066"/>');
+  if(c==='ID')return wrap(stripes(['#e70011','#fff']));
+  if(c==='TH')return wrap(stripes(['#a51931','#fff','#2d2a4a','#2d2a4a','#fff','#a51931']));
+  if(c==='VN')return wrap('<rect width="27" height="15" fill="#da251d"/><path d="M13.5 3.4l1.1 3.4h3.6l-2.9 2.1 1.1 3.4-2.9-2.1-2.9 2.1 1.1-3.4-2.9-2.1h3.6z" fill="#ff0"/>');
+  if(c==='PH')return wrap(stripes(['#0038a8','#ce1126'])+'<path d="M0 0l11 7.5L0 15z" fill="#fff"/><circle cx="4" cy="7.5" r="1.6" fill="#fcd116"/>');
+  if(c==='IE')return wrap(vstripe(['#169b62','#fff','#ff883e']));
+  if(c==='PL')return wrap(stripes(['#fff','#dc143c']));
+  if(c==='MX')return wrap(vstripe(['#006847','#fff','#ce1126'])+'<circle cx="13.5" cy="7.5" r="1.8" fill="#8c6a2f"/>');
+  if(c==='CL')return wrap(stripes(['#fff','#d52b1e'])+'<rect width="9" height="7.5" fill="#0039a6"/><circle cx="4.5" cy="3.7" r="1.4" fill="#fff"/>');
+  // 未知国家：灰底代码，不冒充任何国旗
+  return wrap('<rect width="27" height="15" fill="#e5e5ea"/><text x="13.5" y="10.5" font-size="7" text-anchor="middle" fill="#636366" font-weight="700">'+esc(c||'?')+'</text>');
+}
+function archBadge(m){
+  const a=String(m.arch||'').toUpperCase();
+  if(a==='ARM')return '<span class="arch-badge arch-arm">ARM</span>';
+  if(a==='AMD')return '<span class="arch-badge arch-amd">AMD</span>';
+  return '<span class="arch-badge" style="background:var(--line);color:var(--muted)">待识别</span>';
+}
+function osLine(m){
+  return '<div class="osline">'+osIcon(m.os_pretty)+'<span>'+esc(m.os_pretty||'系统待同步识别')+
+    (m.arch?' · '+esc(m.arch):'')+(m.kernel?' · 内核 '+esc(m.kernel):'')+'</span></div>';
+}
+function aliveMeta(m){
+  return '<span class="inf">∞ 无限期</span>'+(m.alive_label?'<span>'+esc(m.alive_label)+'</span>':'');
+}
+// 首页实例行：绿点+名字+ARM/AMD 徽章，前面不加 Oracle 标记；
+// 系统官方图标+版本/架构/内核，∞ 无限期在前、存活天数在后。
+// 点击进详情页看具体运行情况和数据。
+function instanceRow(m){
+  const online=!!m.last_sync_at;
+  return '<div class="inst" data-open-detail="'+m.id+'" role="button" tabindex="0">'+
+  '<div class="inst-head"><span class="dot'+(online?'':' off')+'"></span>'+
+  '<span class="inst-name">'+esc(m.name)+'</span>'+archBadge(m)+
+  '<span class="badge">'+(m.account_type==='upgraded'?'升级号':'免费号')+'</span></div>'+
+  osLine(m)+
+  '<div class="inst-meta">'+aliveMeta(m)+
+  '<span>本月出站 '+m.progress.usedGB+' / '+m.progress.targetGB+' GB</span>'+
+  '<span>'+(m.last_sync_at?'上次同步 '+esc(m.last_sync_at):'尚未同步')+'</span></div></div>';
+}
+// 区域卡片：标题前对应国家国旗，区域内 ARM 第一、AMD 按添加先后
+// （后端 groupMachinesByRegion 已排好，前端按 regions 顺序渲染）。
+function regionCard(g, byId){
+  const ms=g.machine_ids.map(id=>byId[id]).filter(Boolean);
+  return '<article class="region-card" data-region-key="'+esc(g.key)+'">'+
+  '<div class="region-head"><div class="region-left"><span class="grip">⠿</span>'+flagSvg(g.country)+
+  '<div><div class="region-name">'+esc(g.name)+'</div>'+
+  (g.code?'<div class="region-code">'+esc(g.code)+'</div>':'')+'</div></div>'+
+  '<span class="region-count">'+ms.length+' 台</span></div>'+
+  ms.map(instanceRow).join('')+'</article>';
+}
+function fmtNum(v,unit){return (v===null||v===undefined||v==='')?'待同步':(Math.round(Number(v)*10)/10+(unit||''))}
+function pctBar(pct,color){const w=Math.max(0,Math.min(100,Number(pct)||0));
+  return '<div class="bar"><i style="width:'+w+'%'+(color?';background:'+color:'')+'"></i></div>'}
+// 实例详情页：点首页实例进入，看具体运行情况和数据。
+// 开关都在这里，拨动立即保存（面板立即生效，机器下次同步收到）。
+function detailHtml(m){
+  const p=m.progress, cm=m.country_match||{};
+  const memTotal=m.ram_mb?Math.round(m.ram_mb/102.4)/10:null;
+  const memUsed=m.mem_used_mb!=null?Math.round(m.mem_used_mb/102.4)/10:null;
+  const tasks=(m.recent_tasks||[]).slice(0,5);
+  const taskRows=tasks.length?tasks.map(t=>'<div class="row"><span>'+esc(t.type)+'</span><span class="muted">'+
+    esc(t.status==='done'?'完成 ✓':t.status==='failed'?'失败':t.status==='pending'?'排队中':t.status)+
+    (t.result?' · '+esc(String(t.result).slice(0,60)):'')+'</span></div>').join('')
+    :'<div class="row"><span>最近记录</span><span class="muted">暂无（下次任务结束同步后出现）</span></div>';
+  const proj=(m.dev_projects||[]).map(x=>esc(x.name)+'（'+esc(x.status||'已自动分配')+
+    (x.last_result?' · '+esc(x.last_result):'')+'）').join('、')||'下次同步时自动分配';
+  return '<button class="backlink" id="detail-back">‹ 返回</button>'+
+  '<section class="card" style="margin-top:6px"><h2 style="display:flex;align-items:center;gap:8px">'+
+  '<span class="dot'+(m.last_sync_at?'':' off')+'"></span>'+esc(m.name)+archBadge(m)+'</h2>'+
+  '<div class="muted" style="display:flex;align-items:center;gap:6px">'+flagSvg(m.region_country||cm.effective_country||m.detected_country)+
+  '<span>'+esc(m.region_name||'未分区域')+(m.region_code?' '+esc(m.region_code):'')+' · '+
+  (m.account_type==='upgraded'?'升级号':'免费号')+' · '+(m.last_sync_at?'在线（上次同步 '+esc(m.last_sync_at)+' 北京时间）':'尚未同步')+'</span></div>'+
+  osLine(m)+
+  '<div class="inst-meta">'+aliveMeta(m)+'<span>'+esc(m.data_as_of)+'</span>'+
+  ((m.config_pending||m.pending_count)?'<span><b>有待下发</b>：下次任务结束同步时送达</span>':'')+'</div>'+
+  '<div class="muted">网速档案：'+esc(m.speed_label)+' · 任务固定 UTC 白天 07:30~20:00 启动（'+esc(m.window_beijing)+'），UTC 凌晨不运行</div></section>'+
+
+  '<section class="card" style="margin-top:14px"><h2>运行情况</h2><div class="detail-grid">'+
+  '<div class="stat"><div class="lab">CPU</div><div class="val">'+fmtNum(m.cpu_percent,'<small> %</small>')+
+  (m.cpu_cores?'<small> · '+m.cpu_cores+' 核</small>':'')+'</div>'+pctBar(m.cpu_percent)+'</div>'+
+  '<div class="stat"><div class="lab">内存</div><div class="val">'+(memUsed!=null?memUsed:'待同步')+
+  (memTotal?'<small> / '+memTotal+' GB</small>':'')+'</div>'+pctBar(memUsed!=null&&memTotal?memUsed/memTotal*100:0)+'</div>'+
+  '<div class="stat"><div class="lab">磁盘</div><div class="val">'+fmtNum(m.disk_used_gb)+
+  (m.disk_total_gb?'<small> / '+fmtNum(m.disk_total_gb)+' GB</small>':'')+'</div>'+
+  pctBar(m.disk_used_gb!=null&&m.disk_total_gb?m.disk_used_gb/m.disk_total_gb*100:0,'#ff9f0a')+'</div>'+
+  '<div class="stat"><div class="lab">负载 / 运行</div><div class="val">'+fmtNum(m.load_avg)+
+  (m.uptime_days!=null?'<small> · 已运行 '+fmtNum(m.uptime_days)+' 天</small>':'')+'</div>'+pctBar(0)+'</div>'+
+  '</div><p class="muted">数据截至上次任务同步，没上报过的显示待同步，不编造数字。</p></section>'+
+
+  '<section class="card" style="margin-top:14px"><h2>流量</h2>'+
+  '<div class="row"><span>今日出站 / 入站</span><span>'+m.today_up_gb+' GB / '+m.today_down_gb+' GB</span></div>'+
+  '<div style="margin-top:10px"><b style="font-size:21px">'+p.usedGB+' GB</b> <span class="muted">/ 本月目标 '+p.targetGB+' GB（UTC 自然月，北京时间每月 1 日 08:00 重置）</span></div>'+
   '<div class="bar"><i style="width:'+p.percent+'%"></i></div>'+
-  '<div class="muted">还差 '+p.remainGB+' GB · '+p.status+'（按 Oracle UTC 自然月，北京时间每月 1 日 08:00 重置）</div>'+
-  '<div class="row"><span>上次同步</span><span>'+(m.last_sync_at||'尚未同步')+'</span></div>'+
-  '<div class="muted">'+esc(m.data_as_of)+((m.config_pending||m.pending_count)?' · <b>有待下发</b>：下次任务结束同步时送达':'')+'</div>'+
+  '<div class="muted">已用 '+p.percent+'% · 还差 '+p.remainGB+' GB · '+esc(p.status)+' · 接近上限自动停大任务</div></section>'+
+
+  '<section class="card" style="margin-top:14px"><h2>任务</h2>'+
   '<div class="row"><span>当前任务</span><span>'+esc(m.current_task||'无')+'</span></div>'+
-  '<div class="row"><span>网站</span><span>'+esc(m.site_status)+'</span></div>'+
-  '<div class="row"><span>开发任务</span><span>'+esc(m.dev_status)+'</span></div>'+
+  '<div class="row"><span>今日完成 / 失败</span><span>'+(m.tasks_done_today??'待同步')+' / '+(m.tasks_failed_today??'待同步')+'</span></div>'+
+  '<div class="row"><span>下次任务</span><span class="muted">UTC 白天窗口 07:30~20:00（北京时间 15:30~次日 04:00）</span></div>'+
+  taskRows+'</section>'+
+
+  '<section class="card" style="margin-top:14px"><h2>网站与项目</h2>'+
+  '<div class="row"><span>个人网站</span><span>'+esc(m.site_status)+'</span></div>'+
+  '<div class="row"><span>模板 / 语言</span><span class="muted">'+esc(m.site_template||'未选')+' · '+esc(cm.language_label||'美式英文 en-US')+'</span></div>'+
+  '<div class="row"><span>开发项目（自动分配）</span><span class="muted">'+proj+'</span></div>'+
+  '<div class="row"><span>开发任务状态</span><span>'+esc(m.dev_status)+'</span></div>'+
+  '<p><button class="ghost" data-deploy="'+m.id+'">一键布置网站</button></p></section>'+
+
+  '<section class="card" style="margin-top:14px"><h2>开关</h2>'+
   SWITCHES.map(([k,label])=>'<div class="row"><span>'+label+'</span>'+
     '<label class="switch"><input type="checkbox" data-machine="'+m.id+'" data-switch="'+k+'" '+(m[k]?'checked':'')+'><span class="track"></span><span class="knob"></span></label></div>').join('')+
   countrySection(m)+
+  '<p class="muted">开关拨动立即保存、面板立即生效；机器在下次任务结束同步时收到新设置，运行中的任务不会被打断。</p>'+
+  '<div class="row"><span>区域（首页分组）</span><span class="alive-edit">'+
+    '<input type="text" data-region-input="'+m.id+'" value="'+esc(m.region_name||'')+'" placeholder="如 圣何塞">'+
+    '<button class="ghost" data-region-save="'+m.id+'">保存</button></span></div>'+
   '<div class="row"><span>存活天数（手动改）</span><span class="alive-edit">'+
     '<input type="number" min="1" step="1" data-alive-input="'+m.id+'" value="'+(m.alive_days||1)+'">'+
     '<button class="ghost" data-alive-save="'+m.id+'">保存</button></span></div>'+
-  '<p><button class="ghost" data-deploy="'+m.id+'">一键布置网站</button></p></article>';
+  '</section>';
 }
+function openDetail(id){
+  const m=(window.__machines||[]).find(x=>x.id===id); if(!m)return;
+  window.__detailId=id;
+  const d=$('#detail'); d.innerHTML=detailHtml(m); d.hidden=false;
+  $('#machines').hidden=true;
+  document.querySelectorAll('#app > section.card, #app > p, #sortbar').forEach(e=>e.hidden=true);
+  $('#detail-back').onclick=closeDetail;
+  bindSwitches(); bindDeploy(); bindAliveSave(); bindCountry(); bindLang(); bindRegionSave();
+  window.scrollTo(0,0);
+}
+function closeDetail(){
+  window.__detailId=null;
+  $('#detail').hidden=true; $('#detail').innerHTML='';
+  $('#machines').hidden=false;
+  document.querySelectorAll('#app > section.card, #app > p, #sortbar').forEach(e=>e.hidden=false);
+}
+function bindRegionSave(){
+  document.querySelectorAll('[data-region-save]').forEach(b=>b.onclick=async()=>{
+    const input=document.querySelector('[data-region-input="'+b.dataset.regionSave+'"]');
+    try{ await api('/api/machines/'+b.dataset.regionSave+'/settings',{method:'PATCH',body:JSON.stringify({region_name:input.value.trim()})});
+      toast('区域已保存'); closeDetail(); load(); }
+    catch(e){ toast('保存失败：'+e.message); }
+  });
+}
+
 function applyAppName(name){
   if(!name) return;
   document.title=name;
@@ -346,12 +526,17 @@ async function patchSettings(body){
 }
 async function load(){
   try{
-    const {app_name,machines,quota,languages}=await api('/api/machines'); window.__languages=languages||[]; window.__machines=machines;
+    const {app_name,machines,regions,quota,languages}=await api('/api/machines'); window.__languages=languages||[]; window.__machines=machines; window.__regions=regions||[];
     renderQuota(quota);
     applyAppName(app_name);
     $('#login-card').hidden=true;$('#app').hidden=false;
-    $('#machines').innerHTML=machines.length?machines.map(machineCard).join(''):'<section class="card">还没有闲置机，在下面添加第一台。</section>';
-    bindSwitches(); bindDeploy(); bindAliveSave(); bindCountry(); bindLang();
+    const byId={}; machines.forEach(m=>byId[m.id]=m);
+    $('#machines').innerHTML=machines.length?window.__regions.map(g=>regionCard(g,byId)).join(''):'<section class="card">还没有闲置机，在下面添加第一台。</section>';
+    document.querySelectorAll('[data-open-detail]').forEach(el=>el.onclick=()=>{
+      if(editMode) return; // 排序中轻点退出，不进详情
+      openDetail(el.dataset.openDetail);
+    });
+    if(window.__detailId) openDetail(window.__detailId);
     const {projects}=await api('/api/projects');
     $('#projects').innerHTML=projects.map(p=>'<div class="row"><span>'+esc(p.name)+'</span><span class="muted">'+esc(p.stack||'')+(p.tags?' · 标签 '+esc(p.tags):'')+'</span></div>').join('')||'<p class="muted">内置精选池加载中。</p>';
   }catch(e){ $('#login-card').hidden=false; $('#app').hidden=true; }
@@ -359,7 +544,10 @@ async function load(){
 function bindSwitches(){
   document.querySelectorAll('[data-switch]').forEach(sw=>sw.onchange=async()=>{
     const body={}; body[sw.dataset.switch]=sw.checked?1:0;
-    try{ await api('/api/machines/'+sw.dataset.machine+'/settings',{method:'PATCH',body:JSON.stringify(body)}); toast('已保存，下次任务结束同步时生效'); load(); }
+    const m=(window.__machines||[]).find(x=>x.id===sw.dataset.machine);
+    try{ await api('/api/machines/'+sw.dataset.machine+'/settings',{method:'PATCH',body:JSON.stringify(body)});
+      if(m) m[sw.dataset.switch]=sw.checked?1:0;
+      toast('已立即保存，下次同步时机器生效'); }
     catch(e){ sw.checked=!sw.checked; toast('保存失败，已恢复'); }
   });
 }
@@ -422,6 +610,9 @@ $('#add-btn').onclick=async()=>{
     const body={name:$('#new-name').value||'闲置机',account_type:accountType};
     const country=$('#new-country').value.trim();
     if(country) body.country_code=country;
+    const region=$('#new-region').value.trim(); if(region) body.region_name=region;
+    const regionCode=$('#new-region-code').value.trim(); if(regionCode) body.region_code=regionCode;
+    const regionCountry=$('#new-region-country').value.trim(); if(regionCountry) body.region_country=regionCountry;
     const r=await api('/api/machines',{method:'POST',body:JSON.stringify(body)});
     $('#install-cmd').textContent='在实例里运行一次（令牌只显示这一次）：'+r.install_command;
     load();
@@ -451,7 +642,7 @@ $('#manual-count-save').onclick=async()=>{
   catch(e){ toast('保存失败：'+e.message); }
 };
 load();
-// 机器卡片手动排序：照 vps-panel-cf 手感——单指/鼠标左键长按 550ms
+// 区域卡片手动排序（区域内顺序固定，只排区域之间）：照 vps-panel-cf 手感——单指/鼠标左键长按 550ms
 // 进入排序并直接拖动；排序中拖动调整、松手自动保存；排序中轻点任意
 // 卡片退出（不触发卡片内按钮）；点卡片外空白退出；双指缩放绝不触发
 // 排序（第二根手指落下立即取消长按/拖动，gesturestart 同样取消）。
@@ -475,12 +666,12 @@ document.getElementById('sortExit').addEventListener('click',function(){setEdit(
 document.addEventListener('click',function(e){
   if(Date.now()<suppressCardClickUntil){suppressCardClickUntil=0;e.preventDefault();e.stopPropagation();return}
   if(!editMode)return;
-  if(e.target.closest('#machines .card, button, a, input, label'))return;
+  if(e.target.closest('#machines .region-card, button, a, input, label'))return;
   setEdit(false);
 },true);
 function saveOrder(){
-  var ids=Array.prototype.map.call(document.querySelectorAll('#machines .card'),function(c){return c.getAttribute('data-id')});
-  api('/api/machines/order',{method:'POST',body:JSON.stringify({order:ids})}).then(function(){toast('顺序已保存')}).catch(function(){toast('顺序保存失败')});
+  var ids=Array.prototype.map.call(document.querySelectorAll('#machines .region-card'),function(c){return c.getAttribute('data-region-key')});
+  api('/api/regions/order',{method:'POST',body:JSON.stringify({order:ids})}).then(function(){toast('区域顺序已保存')}).catch(function(){toast('顺序保存失败')});
 }
 function startDrag(c,x,y,pid){
   dragEl=c;dragPid=pid;dragX0=x;dragDx=0;dragY0=y;dragDy=0;dragMoved=false;
@@ -509,11 +700,11 @@ function dropTarget(x,y){
 }
 function movePlaceholder(x,y){
   if(!ph)return;var target=dropTarget(x,y);if(nextInFlow(ph)===target)return;
-  var cards=gridEl.querySelectorAll('.card:not(.dragging)');var pos={};
-  for(var i=0;i<cards.length;i++){var rr=cards[i].getBoundingClientRect();pos[cards[i].getAttribute('data-id')]=[rr.left,rr.top]}
+  var cards=gridEl.querySelectorAll('.region-card:not(.dragging)');var pos={};
+  for(var i=0;i<cards.length;i++){var rr=cards[i].getBoundingClientRect();pos[cards[i].getAttribute('data-region-key')]=[rr.left,rr.top]}
   if(target)gridEl.insertBefore(ph,target);else gridEl.appendChild(ph);
   for(var i=0;i<cards.length;i++){var c=cards[i];var rr=c.getBoundingClientRect();
-    var dx=pos[c.getAttribute('data-id')][0]-rr.left;var dy=pos[c.getAttribute('data-id')][1]-rr.top;
+    var dx=pos[c.getAttribute('data-region-key')][0]-rr.left;var dy=pos[c.getAttribute('data-region-key')][1]-rr.top;
     if(dx||dy){c.style.transition='none';c.style.transform='translate('+dx+'px,'+dy+'px)';
       (function(el){requestAnimationFrame(function(){el.style.transition='transform .2s ease';el.style.transform='';
         setTimeout(function(){el.style.transition=''},220)})})(c)}}
@@ -521,7 +712,7 @@ function movePlaceholder(x,y){
 gridEl.addEventListener('pointerdown',function(e){
   if(e.pointerType==='mouse'&&e.button!==0)return;
   if(trackPointer(e)>1)return;
-  var c=e.target.closest('.card');if(!c)return;
+  var c=e.target.closest('.region-card');if(!c)return;
   if(!editMode){
     if(e.target.closest('button,input,label,a,select'))return;
     pendingCard=c;pendingX=e.clientX;pendingY=e.clientY;pendingPid=e.pointerId;

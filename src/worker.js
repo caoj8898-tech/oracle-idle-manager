@@ -13,6 +13,7 @@ import {
   parseProjectTags, recommendProjects, LANGUAGES, normalizeLanguage, resolveLanguage,
   BUILTIN_PROJECTS, autoAssignProjects,
   windowBeijingLabel, timerCalendarLines,
+  regionKeyOf, sanitizeRegionText, groupMachinesByRegion,
 } from './logic.js';
 import { panelHtml } from './ui.js';
 import { AGENT_SCRIPT } from './agent-script.js';
@@ -26,6 +27,7 @@ async function sha256(text) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 const uid = () => crypto.randomUUID();
+const numOrNull = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 const nowIso = () => new Date().toISOString();
 
 async function setSetting(env, key, value) {
@@ -163,6 +165,14 @@ function machineView(m) {
     country_match: enrichCountry(m),
     language_code: normalizeLanguage(m.language_code) || '',
     dev_projects: m.dev_projects || [],
+    region_name: m.region_name || '', region_code: m.region_code || '',
+    region_country: m.region_country || '', region_key: regionKeyOf(m),
+    recent_tasks: m.recent_tasks || [],
+    cpu_percent: m.cpu_percent ?? null, mem_used_mb: m.mem_used_mb ?? null,
+    disk_used_gb: m.disk_used_gb ?? null, disk_total_gb: m.disk_total_gb ?? null,
+    load_avg: m.load_avg ?? null, uptime_days: m.uptime_days ?? null,
+    tasks_done_today: m.tasks_done_today ?? null,
+    tasks_failed_today: m.tasks_failed_today ?? null,
     alive_days: alive ? alive.days : null,
     alive_label: alive ? alive.label : '',
     alive_frozen: alive ? alive.frozen : false,
@@ -322,6 +332,11 @@ export default {
         first_seen_at=COALESCE(first_seen_at,?),
         today_up_gb=?, today_down_gb=?, month_out_gb=?, current_task=?,
         site_status=COALESCE(?,site_status), dev_status=COALESCE(?,dev_status),
+        cpu_percent=COALESCE(?,cpu_percent), mem_used_mb=COALESCE(?,mem_used_mb),
+        disk_used_gb=COALESCE(?,disk_used_gb), disk_total_gb=COALESCE(?,disk_total_gb),
+        load_avg=COALESCE(?,load_avg), uptime_days=COALESCE(?,uptime_days),
+        tasks_done_today=COALESCE(?,tasks_done_today),
+        tasks_failed_today=COALESCE(?,tasks_failed_today),
         last_sync_at=?, last_sync_event=?, syncs_today=?, syncs_day=?,
         config_pending=0, pending_since=NULL WHERE id=?`)
         .bind(arch, b.cpu_cores ?? m.cpu_cores, b.ram_mb ?? m.ram_mb,
@@ -329,6 +344,9 @@ export default {
           countryCheckedAt, lastIpChangedAt, recheckOutcome.pending ? 1 : 0, recheckOutcome.attempts, nowIso(),
           Number(b.today_up_gb) || 0, Number(b.today_down_gb) || 0, Number(b.month_out_gb) || 0,
           b.current_task ?? null, b.site_status ?? null, b.dev_status ?? null,
+          numOrNull(b.cpu_percent), numOrNull(b.mem_used_mb), numOrNull(b.disk_used_gb),
+          numOrNull(b.disk_total_gb), numOrNull(b.load_avg), numOrNull(b.uptime_days),
+          numOrNull(b.tasks_done_today), numOrNull(b.tasks_failed_today),
           beijingString(), syncEvent,
           syncsToday + 1, day, m.id).run();
       const quota = await quotaState(env);
@@ -393,8 +411,22 @@ export default {
         `SELECT m.*, (SELECT COUNT(*) FROM tasks t WHERE t.machine_id=m.id AND t.status='pending')
            AS pending_count FROM machines m ORDER BY m.sort_order, m.created_at`).all();
       const views = [];
-      for (const m of results) { m.dev_projects = await ensureAutoProjects(env, m); views.push(machineView(m)); }
-      return json({ app_name: await appName(env), machines: views, quota: await quotaState(env),
+      for (const m of results) {
+        m.dev_projects = await ensureAutoProjects(env, m);
+        const { results: recent } = await env.DB.prepare(
+          'SELECT id,type,status,result,created_at,updated_at FROM tasks WHERE machine_id=? ORDER BY created_at DESC LIMIT 5'
+        ).bind(m.id).all();
+        m.recent_tasks = recent;
+        views.push(machineView(m));
+      }
+      const { results: regionRows } = await env.DB.prepare(
+        'SELECT region_key FROM regions ORDER BY sort_order').all().catch(() => ({ results: [] }));
+      const regionOrder = regionRows.map((r) => r.region_key);
+      const regions = groupMachinesByRegion(views, regionOrder)
+        .map((g) => ({ key: g.key, name: g.name, code: g.code, country: g.country,
+          machine_ids: g.machines.map((x) => x.id) }));
+      return json({ app_name: await appName(env), machines: views, regions,
+        region_order: regionOrder, quota: await quotaState(env),
         languages: LANGUAGES });
     }
     if (path === '/api/machines/order' && req.method === 'POST') {
@@ -410,6 +442,18 @@ export default {
         await env.DB.prepare('UPDATE machines SET sort_order=? WHERE id=?').bind(i, finalOrder[i]).run();
       }
       return json({ ok: true, order: finalOrder });
+    }
+    if (path === '/api/regions/order' && req.method === 'POST') {
+      const b = await req.json().catch(() => ({}));
+      const order = Array.isArray(b.order)
+        ? [...new Set(b.order.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim().slice(0, 80)))]
+        : [];
+      for (let i = 0; i < order.length; i++) {
+        await env.DB.prepare(`INSERT INTO regions(region_key, sort_order) VALUES(?,?)
+          ON CONFLICT(region_key) DO UPDATE SET sort_order=excluded.sort_order`)
+          .bind(order[i], i).run();
+      }
+      return json({ ok: true, order });
     }
     if (path === '/api/machines' && req.method === 'POST') {
       const b = await req.json().catch(() => ({}));
@@ -430,14 +474,22 @@ export default {
       const countryMode = 'country_mode' in b ? normalizeCountryMode(b.country_mode)
         : (countryCode ? 'manual' : 'auto');
       const autoMatch = 'auto_match' in b ? (b.auto_match ? 1 : 0) : 1;
+      let regionCountry = null;
+      if ('region_country' in b && String(b.region_country ?? '').trim() !== '') {
+        regionCountry = parseCountryInput(b.region_country);
+        if (!regionCountry) return json({ error: 'region_country invalid' }, 400);
+      }
+      const regionName = sanitizeRegionText(b.region_name) || null;
+      const regionCode = sanitizeRegionText(b.region_code, 60) || null;
       const id = uid();
       const token = uid() + uid();
       const sortRow = await env.DB.prepare('SELECT COALESCE(MAX(sort_order),-1) AS m FROM machines').first();
       await env.DB.prepare(`INSERT INTO machines(id, name, account_type, timezone, agent_token_hash, created_at,
-          country_mode, country_code, auto_match, sort_order)
-        VALUES(?,?,?,?,?,?,?,?,?,?)`)
+          country_mode, country_code, auto_match, sort_order, region_name, region_code, region_country)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .bind(id, String(b.name || '闲置机'), b.account_type, timezone, await sha256(token), nowIso(),
-          countryMode, countryCode, autoMatch, (Number(sortRow?.m) || 0) + 1).run();
+          countryMode, countryCode, autoMatch, (Number(sortRow?.m) || 0) + 1,
+          regionName, regionCode, regionCountry).run();
       return json({
         id, timezone, country_mode: countryMode, country_code: countryCode || '',
         auto_match: autoMatch,
@@ -474,7 +526,26 @@ export default {
         }
         countryCode = parsed === '' ? null : parsed;
       }
-      // 开关拨动自动保存：只接受已知开关字段，逐台独立更新。
+      let regionCountry; // undefined=没传，null=清除
+      if ('region_country' in b) {
+        const parsed = parseCountryInput(b.region_country);
+        if (parsed === null) return json({ error: 'region_country invalid' }, 400);
+        regionCountry = parsed === '' ? null : parsed;
+      }
+      if ('region_name' in b) {
+        await env.DB.prepare('UPDATE machines SET region_name=? WHERE id=?')
+          .bind(sanitizeRegionText(b.region_name) || null, settings[1]).run();
+      }
+      if ('region_code' in b) {
+        await env.DB.prepare('UPDATE machines SET region_code=? WHERE id=?')
+          .bind(sanitizeRegionText(b.region_code, 60) || null, settings[1]).run();
+      }
+      if (regionCountry !== undefined) {
+        await env.DB.prepare('UPDATE machines SET region_country=? WHERE id=?')
+          .bind(regionCountry, settings[1]).run();
+      }
+      // 开关拨动自动保存（立即生效）：只接受已知开关字段，逐台独立更新。
+      // 面板立即保存，机器在下次任务结束同步时收到，运行中任务不打断。
       // auto_match（国家匹配总开关）也在开关列表里，拨动即保存。
       for (const key of MACHINE_SWITCHES) {
         if (key in b) {
