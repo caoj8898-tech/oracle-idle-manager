@@ -15,6 +15,7 @@ import {
 } from './logic.js';
 import { panelHtml } from './ui.js';
 import { AGENT_SCRIPT } from './agent-script.js';
+import { iconResponse } from './icons.js';
 
 const json = (obj, status = 200, extra = {}) =>
   new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json', ...extra } });
@@ -175,6 +176,22 @@ export default {
     const path = url.pathname;
     if (path === '/' && req.method === 'GET') {
       return new Response(panelHtml(), { headers: { 'content-type': 'text/html; charset=utf-8' } });
+    }
+    const iconRoutes = { '/favicon.png': 64, '/favicon.ico': 64,
+      '/apple-touch-icon.png': 180, '/icon-192.png': 192, '/icon-512.png': 512 };
+    if (iconRoutes[path] && req.method === 'GET') return iconResponse(iconRoutes[path]);
+    if (path === '/manifest.webmanifest' && req.method === 'GET') {
+      const name = await appName(env).catch(() => DEFAULT_APP_NAME);
+      return new Response(JSON.stringify({
+        name, short_name: name, start_url: '/', scope: '/', display: 'standalone',
+        background_color: '#1c1c1e', theme_color: '#1c1c1e',
+        icons: [
+          { src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png', purpose: 'any' },
+        ],
+      }), { headers: { 'content-type': 'application/manifest+json; charset=utf-8',
+        'cache-control': 'no-cache' } });
     }
     // 小管家脚本由面板自己下发：安装命令里的地址就是你打开面板的地址，
     // 不写死任何域名，部署到哪个子域名都能直接装。

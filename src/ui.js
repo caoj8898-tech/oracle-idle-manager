@@ -8,6 +8,14 @@ export function panelHtml() {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Oracle实例闲置管家</title>
+<link rel="icon" type="image/png" sizes="64x64" href="/favicon.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#1c1c1e">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Oracle实例闲置管家">
 <style>
   :root{--green:#30d158;--blue:#0a84ff;--bg:#f2f2f7;--card:#fff;--text:#1c1c1e;--muted:#8e8e93;--line:#e5e5ea}
   body.dark{--bg:#000;--card:#1c1c1e;--text:#f2f2f7;--muted:#98989f;--line:#38383a}
@@ -156,7 +164,7 @@ export function panelHtml() {
     </section>
   </section>
 </main>
-<footer>Oracle实例闲置管家 v1.0.0</footer>
+<footer>Oracle实例闲置管家 v1.0.1</footer>
 <div class="toast" id="toast"></div>
 <script>
 const $=s=>document.querySelector(s);

@@ -1188,5 +1188,31 @@ await test('普通同步不查 IP：查询只在安装/按钮标记/菜单重查
 });
 
 
+await test('主屏幕图标与 manifest：路由、PNG、名称、页面引用齐全', async () => {
+  const env = makeEnv();
+  for (const [path, size] of [['/favicon.png',64],['/apple-touch-icon.png',180],
+      ['/icon-192.png',192],['/icon-512.png',512]]) {
+    const r = await call(env, path);
+    assert.equal(r.status, 200, path);
+    assert.match(r.headers.get('content-type'), /image\/png/);
+    const buf = Buffer.from(await r.arrayBuffer());
+    assert.equal(buf.subarray(1,4).toString(), 'PNG');
+    assert.equal(buf.readUInt32BE(16), size, path + ' 宽度');
+    assert.equal(buf.readUInt32BE(20), size, path + ' 高度');
+  }
+  const mr = await call(env, '/manifest.webmanifest');
+  assert.equal(mr.status, 200);
+  const manifest = await mr.json();
+  assert.equal(manifest.name, 'Oracle实例闲置管家');
+  assert.equal(manifest.short_name, 'Oracle实例闲置管家');
+  assert.equal(manifest.display, 'standalone');
+  assert.deepEqual(manifest.icons.map(i => i.sizes), ['192x192','512x512','180x180']);
+  const html = panelHtml();
+  for (const needle of ['rel="apple-touch-icon"','/apple-touch-icon.png',
+      'rel="manifest"','/manifest.webmanifest','rel="icon"','theme-color',
+      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.1'])
+    assert.ok(html.includes(needle), '页面缺少 ' + needle);
+});
+
 console.log(`\n结果：${passed} 通过，${failed} 失败`);
 process.exit(failed ? 1 : 0);
