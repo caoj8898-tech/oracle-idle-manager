@@ -391,11 +391,25 @@ export default {
       await maybeCalibrate(env);
       const { results } = await env.DB.prepare(
         `SELECT m.*, (SELECT COUNT(*) FROM tasks t WHERE t.machine_id=m.id AND t.status='pending')
-           AS pending_count FROM machines m ORDER BY m.created_at`).all();
+           AS pending_count FROM machines m ORDER BY m.sort_order, m.created_at`).all();
       const views = [];
       for (const m of results) { m.dev_projects = await ensureAutoProjects(env, m); views.push(machineView(m)); }
       return json({ app_name: await appName(env), machines: views, quota: await quotaState(env),
         languages: LANGUAGES });
+    }
+    if (path === '/api/machines/order' && req.method === 'POST') {
+      const b = await req.json().catch(() => ({}));
+      const order = Array.isArray(b.order) ? b.order.filter(x => typeof x === 'string') : [];
+      const { results } = await env.DB.prepare('SELECT id FROM machines').all();
+      const known = new Set(results.map(r => r.id));
+      const clean = [...new Set(order.filter(id => known.has(id)))];
+      // 没出现在 order 里的机器排在后面，保持原相对顺序，不丢失
+      const rest = results.map(r => r.id).filter(id => !clean.includes(id));
+      const finalOrder = [...clean, ...rest];
+      for (let i = 0; i < finalOrder.length; i++) {
+        await env.DB.prepare('UPDATE machines SET sort_order=? WHERE id=?').bind(i, finalOrder[i]).run();
+      }
+      return json({ ok: true, order: finalOrder });
     }
     if (path === '/api/machines' && req.method === 'POST') {
       const b = await req.json().catch(() => ({}));
@@ -418,11 +432,12 @@ export default {
       const autoMatch = 'auto_match' in b ? (b.auto_match ? 1 : 0) : 1;
       const id = uid();
       const token = uid() + uid();
+      const sortRow = await env.DB.prepare('SELECT COALESCE(MAX(sort_order),-1) AS m FROM machines').first();
       await env.DB.prepare(`INSERT INTO machines(id, name, account_type, timezone, agent_token_hash, created_at,
-          country_mode, country_code, auto_match)
-        VALUES(?,?,?,?,?,?,?,?,?)`)
+          country_mode, country_code, auto_match, sort_order)
+        VALUES(?,?,?,?,?,?,?,?,?,?)`)
         .bind(id, String(b.name || '闲置机'), b.account_type, timezone, await sha256(token), nowIso(),
-          countryMode, countryCode, autoMatch).run();
+          countryMode, countryCode, autoMatch, (Number(sortRow?.m) || 0) + 1).run();
       return json({
         id, timezone, country_mode: countryMode, country_code: countryCode || '',
         auto_match: autoMatch,

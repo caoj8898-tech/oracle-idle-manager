@@ -33,7 +33,7 @@ async function test(name, fn) {
 // ---- D1 适配层（prepare/bind/first/all/run 与 D1 同形）----
 function makeEnv() {
   const db = new DatabaseSync(':memory:');
-  for (const f of ['0001_schema.sql', '0002_quota.sql', '0003_event_sync.sql', '0004_timezone.sql', '0005_timezone_groups.sql', '0006_timezone_utc_only.sql', '0007_os_alive.sql', '0008_country_match.sql', '0009_ip_country_recheck.sql', '0010_country_recheck_button.sql', '0011_auto_projects_language.sql']) {
+  for (const f of ['0001_schema.sql', '0002_quota.sql', '0003_event_sync.sql', '0004_timezone.sql', '0005_timezone_groups.sql', '0006_timezone_utc_only.sql', '0007_os_alive.sql', '0008_country_match.sql', '0009_ip_country_recheck.sql', '0010_country_recheck_button.sql', '0011_auto_projects_language.sql', '0012_machine_sort.sql']) {
     db.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8'));
   }
   const DB = {
@@ -1260,6 +1260,23 @@ await test('板块顺序：网站语言与内容风格紧跟项目池之下', ()
   assert.ok(idx.every(i=>i>=0));
   assert.deepEqual(idx, [...idx].sort((a,b)=>a-b));
 });
+await test('机器手动排序：保存顺序往返一致，照 vpscf 长按手感', async () => {
+  const list = async () => (await (await call(env,'/api/machines',{headers:{cookie}})).json()).machines.map(m=>m.id);
+  const before = await list();
+  assert.ok(before.length >= 2);
+  const reversed = [...before].reverse();
+  let r = await call(env,'/api/machines/order',post({order:reversed},{cookie}));
+  assert.equal(r.status,200);
+  assert.deepEqual(await list(), reversed);
+  // 乱传 id 不丢机器
+  r = await call(env,'/api/machines/order',post({order:['nope',reversed[0]]},{cookie}));
+  assert.equal((await list()).length, before.length);
+  await call(env,'/api/machines/order',post({order:before},{cookie}));
+  const html = panelHtml('Oracle实例闲置管家');
+  for (const k of ['id="sortBtn"','id="sortExit"','拖动卡片调整顺序，松手自动保存；点任意卡片退出',
+    '},550)','touch-action:pinch-zoom','gesturestart','suppressCardClickUntil','/api/machines/order','animation:jiggle'])
+    assert.ok(html.includes(k), '缺少排序手感 '+k);
+});
 await test('主屏幕图标与 manifest：路由、PNG、名称、页面引用齐全', async () => {
   const env = makeEnv();
   for (const [path, size] of [['/favicon.png',64],['/apple-touch-icon.png',180],
@@ -1282,7 +1299,7 @@ await test('主屏幕图标与 manifest：路由、PNG、名称、页面引用�
   const html = panelHtml();
   for (const needle of ['rel="apple-touch-icon"','/apple-touch-icon.png',
       'rel="manifest"','/manifest.webmanifest','rel="icon"','theme-color',
-      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.4'])
+      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.5'])
     assert.ok(html.includes(needle), '页面缺少 ' + needle);
 });
 

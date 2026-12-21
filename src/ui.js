@@ -23,7 +23,20 @@ export function panelHtml() {
   header{padding:20px 16px 8px;max-width:1100px;margin:auto}
   h1{font-size:28px;margin:0} .sub{color:var(--muted);font-size:13px;margin-top:4px}
   main{max-width:1100px;margin:auto;padding:12px 16px 40px}
-  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px;position:relative}
+  .drop-ph{border:2px dashed #b9c4cf;border-radius:16px;background:rgba(43,52,64,.05);box-sizing:border-box}
+  body.dragging .card{animation:none}
+  .gearbtn{width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;color:#3a7cc0;background:var(--card);border:1px solid #c9d8e6;border-radius:999px;cursor:pointer;padding:0}
+  .sortbtn{font-size:13px;color:#3a7cc0;background:var(--card);border:1px solid #c9d8e6;border-radius:999px;padding:4px 14px;cursor:pointer}
+  .sortbtn.done{background:#2563eb;color:#fff;border-color:#2563eb}
+  .sortbar{display:none;background:#dbeafe;color:#1e40af;border-radius:10px;padding:8px 13px;font-size:13px;margin:0 0 12px}
+  body.editing .sortbar{display:flex;align-items:center;justify-content:space-between;gap:10px}
+  .sortexit{flex:none;font-size:13px;font-weight:600;color:#fff;background:#2563eb;border:0;border-radius:999px;padding:5px 14px;cursor:pointer}
+  body.editing #machines .card{animation:jiggle .35s ease-in-out infinite;cursor:grab;touch-action:pinch-zoom;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+  body.editing #machines .card.dragging{animation:none;cursor:grabbing;box-shadow:0 10px 24px rgba(30,50,80,.25);opacity:.96;position:relative;z-index:5;will-change:transform}
+  body.editing .grip{display:inline-block}
+  .grip{display:none;color:#9fb0c0;font-size:15px;letter-spacing:1px}
+  @keyframes jiggle{0%{transform:rotate(-.5deg)}50%{transform:rotate(.5deg)}100%{transform:rotate(-.5deg)}}
   @media (max-width:480px){.grid{grid-template-columns:1fr} h1{font-size:24px}}
   .card{background:var(--card);border-radius:16px;padding:16px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
   .card h2{font-size:18px;margin:0 0 2px} .badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;background:var(--line);color:var(--muted);margin-right:6px}
@@ -79,7 +92,7 @@ export function panelHtml() {
       <h1 id="app-name">Oracle实例闲置管家</h1>
       <div class="sub">只管理闲置机器 · 北京时间 <span id="clock">--</span></div>
     </div>
-    <button class="gear" id="theme-btn" aria-label="浅色深色切换">◐</button><button class="gear" id="gear" aria-label="设置">⚙</button>
+    <span style="display:flex;gap:6px;align-items:center"><button class="sortbtn" id="sortBtn" type="button">排序</button><button class="gearbtn" id="theme-btn" aria-label="浅色深色切换">◐</button><button class="gearbtn" id="gear" aria-label="设置"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg></button></span>
   </div>
 </header>
 <main>
@@ -98,6 +111,7 @@ export function panelHtml() {
     <div class="banner paused" id="paused-banner">任务总开关已暂停。暂停将在每台机器下次任务结束同步时生效（正在跑的任务不会被打断），之后本地不再开始新任务；恢复同样在下次同步时生效。机器和数据都保留。</div>
     <p class="muted">平时小管家在本地静默跑定时任务，不向面板发定时请求；只有打开面板时才拉最新快照，数据截至每台机器上次任务同步。 <button class="ghost" id="refresh-btn">手动刷新</button></p>
     <p class="muted">任务固定按 UTC 白天运行，不分区域时区：UTC 07:30~20:00 之间启动（北京时间 15:30~次日 04:00），带随机延迟错开；UTC 凌晨 00:00~07:00 不运行（北京时间 08:00~15:00），长任务最晚 22:30 UTC 停下。面板时间按北京时间显示，流量账期恒按 UTC 自然月。</p>
+    <div class="sortbar" id="sortbar"><span>拖动卡片调整顺序，松手自动保存；点任意卡片退出</span><button class="sortexit" id="sortExit" type="button">退出排序</button></div>
     <div class="grid" id="machines"></div>
 
     <section class="card" style="margin-top:14px">
@@ -170,7 +184,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.4</footer>
+<footer>Oracle实例闲置管家 v1.0.5</footer>
 <div class="toast" id="toast"></div>
 <script>
 const $=s=>document.querySelector(s);
@@ -258,7 +272,7 @@ function countrySection(m){
 }
 function machineCard(m){
   const p=m.progress;
-  return '<article class="card"><h2 style="display:flex;align-items:center;gap:7px">'+esc(m.name)+ORACLE_MARK+'</h2>'+
+  return '<article class="card" data-id="'+m.id+'"><h2 style="display:flex;align-items:center;gap:7px"><span class="grip">⠿</span>'+esc(m.name)+ORACLE_MARK+'</h2>'+
   '<div><span class="badge">'+(m.account_type==='upgraded'?'升级号':'免费号')+'</span>'+
   '<span class="badge">'+esc(m.arch||'待识别')+'</span><span class="badge">'+esc(m.speed_label)+'</span></div>'+
   '<div class="osline">'+osIcon(m.os_pretty)+esc(m.os_pretty||'系统待同步识别')+
@@ -437,6 +451,124 @@ $('#manual-count-save').onclick=async()=>{
   catch(e){ toast('保存失败：'+e.message); }
 };
 load();
+// 机器卡片手动排序：照 vps-panel-cf 手感——单指/鼠标左键长按 550ms
+// 进入排序并直接拖动；排序中拖动调整、松手自动保存；排序中轻点任意
+// 卡片退出（不触发卡片内按钮）；点卡片外空白退出；双指缩放绝不触发
+// 排序（第二根手指落下立即取消长按/拖动，gesturestart 同样取消）。
+var editMode=false;
+var dragEl=null,dragMoved=false,dragX0=0,dragDx=0,dragY0=0,dragDy=0,ph=null;
+var longTimer=null,pendingCard=null,pendingX=0,pendingY=0,pendingPid=null;
+var dragPid=null,dragTapExit=false,activePointers={},activePointerCount=0,suppressCardClickUntil=0;
+var gridEl=document.getElementById('machines');
+function cancelPendingDrag(){if(longTimer){clearTimeout(longTimer);longTimer=null}pendingCard=null;pendingPid=null}
+function cancelSortGesture(){cancelPendingDrag();if(dragEl)endDrag(false)}
+function trackPointer(e){if(!activePointers[e.pointerId]){activePointers[e.pointerId]=true;activePointerCount++}if(activePointerCount>1)cancelSortGesture();return activePointerCount}
+function untrackPointer(e){if(activePointers[e.pointerId]){delete activePointers[e.pointerId];activePointerCount--}}
+function setEdit(on){
+  if(!on)cancelSortGesture();
+  editMode=on;document.body.classList.toggle('editing',on);
+  var b=document.getElementById('sortBtn');b.textContent=on?'完成':'排序';b.classList.toggle('done',on);
+  if(!on)load();
+}
+document.getElementById('sortBtn').addEventListener('click',function(){setEdit(!editMode)});
+document.getElementById('sortExit').addEventListener('click',function(){setEdit(false)});
+document.addEventListener('click',function(e){
+  if(Date.now()<suppressCardClickUntil){suppressCardClickUntil=0;e.preventDefault();e.stopPropagation();return}
+  if(!editMode)return;
+  if(e.target.closest('#machines .card, button, a, input, label'))return;
+  setEdit(false);
+},true);
+function saveOrder(){
+  var ids=Array.prototype.map.call(document.querySelectorAll('#machines .card'),function(c){return c.getAttribute('data-id')});
+  api('/api/machines/order',{method:'POST',body:JSON.stringify({order:ids})}).then(function(){toast('顺序已保存')}).catch(function(){toast('顺序保存失败')});
+}
+function startDrag(c,x,y,pid){
+  dragEl=c;dragPid=pid;dragX0=x;dragDx=0;dragY0=y;dragDy=0;dragMoved=false;
+  var r=c.getBoundingClientRect();var g=gridEl.getBoundingClientRect();
+  ph=document.createElement('div');ph.className='drop-ph';ph.style.height=r.height+'px';
+  gridEl.insertBefore(ph,c);
+  c.style.position='absolute';c.style.left=(r.left-g.left)+'px';c.style.top=(r.top-g.top)+'px';
+  c.style.width=r.width+'px';c.style.margin='0';c.classList.add('dragging');
+  document.body.classList.add('dragging');
+  if(pid!==null&&pid!==undefined){try{c.setPointerCapture(pid)}catch(e){}}
+}
+function nextInFlow(el){var n=el?el.nextSibling:null;while(n===dragEl||n===ph)n=n.nextSibling;return n}
+function dropTarget(x,y){
+  var kids=gridEl.children,best=null,bestD=Infinity;
+  for(var i=0;i<kids.length;i++){var k=kids[i];if(k===dragEl||k===ph)continue;
+    var r=k.getBoundingClientRect();var cx=r.left+r.width/2,cy=r.top+r.height/2;
+    var d=(x-cx)*(x-cx)+(y-cy)*(y-cy);if(d<bestD){bestD=d;best=k}}
+  if(!best)return null;
+  var r=best.getBoundingClientRect();var cx=r.left+r.width/2,cy=r.top+r.height/2;var after;
+  if(y<r.top)after=false;else if(y>r.top+r.height)after=true;
+  else{var multi=false;
+    for(var i=0;i<kids.length;i++){var k2=kids[i];if(k2===dragEl||k2===ph||k2===best)continue;
+      var r2=k2.getBoundingClientRect();if(Math.abs(r2.top-r.top)<10){multi=true;break}}
+    after=multi?(x>cx):(y>cy)}
+  if(!after)return best;return nextInFlow(best);
+}
+function movePlaceholder(x,y){
+  if(!ph)return;var target=dropTarget(x,y);if(nextInFlow(ph)===target)return;
+  var cards=gridEl.querySelectorAll('.card:not(.dragging)');var pos={};
+  for(var i=0;i<cards.length;i++){var rr=cards[i].getBoundingClientRect();pos[cards[i].getAttribute('data-id')]=[rr.left,rr.top]}
+  if(target)gridEl.insertBefore(ph,target);else gridEl.appendChild(ph);
+  for(var i=0;i<cards.length;i++){var c=cards[i];var rr=c.getBoundingClientRect();
+    var dx=pos[c.getAttribute('data-id')][0]-rr.left;var dy=pos[c.getAttribute('data-id')][1]-rr.top;
+    if(dx||dy){c.style.transition='none';c.style.transform='translate('+dx+'px,'+dy+'px)';
+      (function(el){requestAnimationFrame(function(){el.style.transition='transform .2s ease';el.style.transform='';
+        setTimeout(function(){el.style.transition=''},220)})})(c)}}
+}
+gridEl.addEventListener('pointerdown',function(e){
+  if(e.pointerType==='mouse'&&e.button!==0)return;
+  if(trackPointer(e)>1)return;
+  var c=e.target.closest('.card');if(!c)return;
+  if(!editMode){
+    if(e.target.closest('button,input,label,a,select'))return;
+    pendingCard=c;pendingX=e.clientX;pendingY=e.clientY;pendingPid=e.pointerId;
+    longTimer=setTimeout(function(){longTimer=null;dragTapExit=false;setEdit(true);startDrag(pendingCard,pendingX,pendingY,pendingPid)},550);
+    return;
+  }
+  e.preventDefault();dragTapExit=true;startDrag(c,e.clientX,e.clientY,e.pointerId);
+});
+gridEl.addEventListener('pointermove',function(e){
+  if(activePointerCount>1)return;
+  if(longTimer&&e.pointerId===pendingPid&&(Math.abs(e.clientY-pendingY)>10||Math.abs(e.clientX-pendingX)>10))cancelPendingDrag();
+  if(!dragEl||e.pointerId!==dragPid)return;
+  dragDx=e.clientX-dragX0;dragDy=e.clientY-dragY0;
+  if(Math.abs(dragDx)>6||Math.abs(dragDy)>6)dragMoved=true;
+  dragEl.style.transform='translate3d('+dragDx+'px,'+dragDy+'px,0) scale(1.03)';
+  movePlaceholder(e.clientX,e.clientY);
+});
+function endDrag(save){
+  if(longTimer){clearTimeout(longTimer);longTimer=null}
+  if(!dragEl)return;var c=dragEl;var moved=dragMoved;
+  if(!moved||!ph){
+    if(ph){gridEl.insertBefore(c,ph);ph.remove();ph=null}
+    c.style.position='';c.style.left='';c.style.top='';c.style.width='';c.style.margin='';c.style.transform='';
+    c.classList.remove('dragging');document.body.classList.remove('dragging');
+    dragEl=null;dragPid=null;dragMoved=false;return;
+  }
+  var vis=c.getBoundingClientRect();gridEl.insertBefore(c,ph);ph.remove();ph=null;
+  c.style.position='';c.style.left='';c.style.top='';c.style.width='';c.style.margin='';
+  var nat=c.getBoundingClientRect();var dx=vis.left-nat.left,dy=vis.top-nat.top;
+  c.style.transition='none';c.style.transform='translate3d('+dx+'px,'+dy+'px,0) scale(1.03)';
+  document.body.classList.remove('dragging');void c.offsetHeight;
+  c.style.transition='transform .2s ease';c.style.transform='';
+  dragEl=null;dragPid=null;dragMoved=false;
+  setTimeout(function(){c.style.transition='';c.classList.remove('dragging')},220);
+  if(save&&moved)saveOrder();
+}
+gridEl.addEventListener('pointerup',function(e){
+  var tapExit=editMode&&dragTapExit&&!dragMoved&&e.pointerId===dragPid;
+  if(e.pointerId===dragPid)endDrag(true);
+  cancelPendingDrag();dragTapExit=false;
+  if(tapExit){suppressCardClickUntil=Date.now()+400;setEdit(false)}
+});
+gridEl.addEventListener('pointercancel',function(e){if(e.pointerId===dragPid)endDrag(false);cancelPendingDrag()});
+document.addEventListener('pointerdown',function(e){trackPointer(e)},true);
+document.addEventListener('pointerup',untrackPointer,true);
+document.addEventListener('pointercancel',untrackPointer,true);
+document.addEventListener('gesturestart',function(){cancelSortGesture()});
 </script>
 </body>
 </html>`;
