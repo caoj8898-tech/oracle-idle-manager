@@ -9,11 +9,13 @@
 # 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
 set -u
 
-VERSION="v1.0.2"
+VERSION="v1.0.3"
 INSTALL_DIR="/opt/idle-agent"
 CONF="$INSTALL_DIR/agent.conf"
 CACHE="$INSTALL_DIR/config.cache"      # 上次同步拿到的配置，本地任务照它跑
-QUEUE="$INSTALL_DIR/result-queue.jsonl" # 没送出去的任务结果，合并攒批
+QUEUE="$INSTALL_DIR/result-queue.jsonl"
+DEV_PROJECTS_FILE="$INSTALL_DIR/dev-projects.txt" # 面板自动分配的项目 name|repo_url
+DEV_DIR="$INSTALL_DIR/dev" # 没送出去的任务结果，合并攒批
 SYNC_STATE="$INSTALL_DIR/sync-state"   # 北京时间日期 + 今天已同步次数
 COUNTRY_FILE="$INSTALL_DIR/detected-country" # 旧版国家缓存（兼容读取）
 IP_STATE_FILE="$INSTALL_DIR/public-ip-state" # 上次公网 IP + 识别国家 + 检查时间
@@ -229,17 +231,60 @@ apply_config() {
   mkdir -p "$INSTALL_DIR"
   printf 'PAUSED=%s\nSITE_ENABLED=%s\nDEV_ENABLED=%s\nTRAFFIC_ENABLED=%s\nSYNC_DETAIL=%s\nRECHECK_COUNTRY=%s\n' \
     "$paused" "$site" "$dev" "$traffic" "${detail:-summary}" "$recheck" > "$CACHE"
+  # 自动分配的开发项目（内置精选池，面板下发，不用手动输入）：
+  # 从同步回送 JSON 里提取 name|repo_url 存本地，定时任务照它跑。
+  printf '%s' "$resp" | grep -o '"name":"[^"]*","repo_url":"[^"]*"' \
+    | sed 's/"name":"//; s/","repo_url":"/|/; s/"$//' > "$DEV_PROJECTS_FILE.tmp" 2>/dev/null || true
+  [ -s "$DEV_PROJECTS_FILE.tmp" ] && mv "$DEV_PROJECTS_FILE.tmp" "$DEV_PROJECTS_FILE" || rm -f "$DEV_PROJECTS_FILE.tmp"
 }
 
 # ---------- 本地定时任务（静默运行，不联系面板）----------
 # 由 systemd timer 在本地触发（见 install_units），节奏按 UTC 白天，
 # 带随机延迟错开各台机器。任务只认已知类型，绝不执行任意命令；
 # 正式布置/编译/备份逻辑在下一版实现，骨架只记录结果进队列。
+
+# 开发任务全自动：面板自动分配的精选项目，增量拉取（浅克隆/快进）、
+# 真编译/测试、打包并算校验，结果进队列同步回面板。单线程、低优先级，
+# AMD 1GB 也不爆内存；工具链没装就如实记录跳过，不假装成功。
+run_dev_projects() {
+  [ -s "$DEV_PROJECTS_FILE" ] || { echo "还没拿到自动分配项目，下次同步后开始"; return 0; }
+  command -v git >/dev/null 2>&1 || { echo "未装 git，开发任务跳过"; return 1; }
+  mkdir -p "$DEV_DIR"
+  local ok=0 fail=0 name url dir
+  while IFS='|' read -r name url; do
+    [ -n "$name" ] && [ -n "$url" ] || continue
+    case "$url" in https://github.com/*) ;; *) echo "跳过非 GitHub 地址 $name"; continue;; esac
+    dir="$DEV_DIR/$name"
+    if [ -d "$dir/.git" ]; then
+      git -C "$dir" pull --ff-only --depth 1 >/dev/null 2>&1 || { echo "$name 增量拉取失败"; fail=$((fail+1)); continue; }
+    else
+      git clone --depth 1 "$url" "$dir" >/dev/null 2>&1 || { echo "$name 克隆失败"; fail=$((fail+1)); continue; }
+    fi
+    local built="拉取完成"
+    if [ -f "$dir/go.mod" ] && command -v go >/dev/null 2>&1; then
+      (cd "$dir" && GOFLAGS=-mod=mod GOMAXPROCS=1 timeout 900 nice -n 10 go build ./... ) >/dev/null 2>&1 && built="Go 编译成功" || built="Go 编译失败"
+    elif [ -f "$dir/package.json" ] && command -v npm >/dev/null 2>&1; then
+      (cd "$dir" && timeout 900 nice -n 10 npm test --silent) >/dev/null 2>&1 && built="Node 测试成功" || built="Node 测试失败/无测试"
+    elif [ -f "$dir/pyproject.toml" ] || [ -f "$dir/setup.py" ]; then
+      (cd "$dir" && timeout 600 nice -n 10 python3 -m compileall -q .) >/dev/null 2>&1 && built="Python 编译检查成功" || built="Python 编译检查失败"
+    elif [ -f "$dir/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+      (cd "$dir" && timeout 1200 nice -n 10 cargo build -j 1) >/dev/null 2>&1 && built="Rust 编译成功" || built="Rust 编译失败"
+    elif [ -f "$dir/Makefile" ]; then
+      (cd "$dir" && timeout 900 nice -n 10 make -j1) >/dev/null 2>&1 && built="Make 编译成功" || built="Make 编译失败"
+    fi
+    tar -czf "$DEV_DIR/$name.tar.gz" -C "$DEV_DIR" "$name" 2>/dev/null \
+      && echo "$name $built，已打包 $(sha256sum "$DEV_DIR/$name.tar.gz" 2>/dev/null | cut -c1-12)" \
+      || echo "$name $built，打包失败"
+    case "$built" in *失败*) fail=$((fail+1));; *) ok=$((ok+1));; esac
+  done < "$DEV_PROJECTS_FILE"
+  echo "开发任务完成：成功 $ok，失败 $fail"
+  [ "$fail" -eq 0 ]
+}
 run_task() {
   local type="$1"
   case "$type" in
     site_check)  echo "网站自检（骨架：正式逻辑待下一版）" ;;
-    dev_build)   echo "开发项目增量拉取+编译测试（骨架：待下一版）" ;;
+    dev_build)   run_dev_projects ;;
     traffic_job) echo "真实备份/同步任务（骨架：待下一版）" ;;
     *) echo "未知任务类型，拒绝执行：$type"; return 1 ;;
   esac

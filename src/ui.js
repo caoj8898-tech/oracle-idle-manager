@@ -64,6 +64,11 @@ export function panelHtml() {
   .country-edit{display:flex;gap:8px;align-items:center;margin-top:8px}
   .country-edit input{flex:1;min-width:0}
   .country-edit button{white-space:nowrap;flex:none}
+  .sheet-mask{position:fixed;inset:0;background:rgba(0,0,0,.4);display:none;z-index:50}
+  .sheet{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-radius:20px 20px 0 0;padding:10px 16px 28px;z-index:51;display:none;max-height:70vh;overflow:auto}
+  .sheet .handle{width:40px;height:5px;border-radius:3px;background:var(--line);margin:4px auto 12px}
+  .sheet button.opt{display:flex;justify-content:space-between;width:100%;background:none;color:var(--text);padding:13px 4px;border-top:1px solid var(--line);border-radius:0;font-size:16px;text-align:left}
+  .sheet button.opt .check{color:var(--blue);font-weight:700}
   footer{text-align:center;color:var(--muted);font-size:12px;padding:0 16px 28px}
 </style>
 </head>
@@ -74,7 +79,7 @@ export function panelHtml() {
       <h1 id="app-name">Oracle实例闲置管家</h1>
       <div class="sub">只管理闲置机器 · 北京时间 <span id="clock">--</span></div>
     </div>
-    <button class="gear" id="gear" aria-label="设置">⚙</button>
+    <button class="gear" id="theme-btn" aria-label="浅色深色切换">◐</button><button class="gear" id="gear" aria-label="设置">⚙</button>
   </div>
 </header>
 <main>
@@ -112,14 +117,8 @@ export function panelHtml() {
 
     <section class="card" style="margin-top:14px">
       <h2>项目池（开发任务）</h2>
-      <p class="muted">只放你真感兴趣、真会用的开源项目，逐台分配不同项目；有更新时拉增量、真编译真测试。没有随机拉热门仓库的功能。</p>
+      <p class="muted">全自动：内置精选项目池逐台自动分配不同项目，不用输入仓库地址/项目名。有更新时小管家拉增量、真编译/测试/打包，结果同步回来。没有随机拉热门仓库。开发任务开关在每台机器卡片上。</p>
       <div id="projects"></div>
-      <label>项目名</label><input type="text" id="proj-name">
-      <label>仓库地址</label><input type="text" id="proj-url" placeholder="https://github.com/example/project">
-      <label>技术栈</label><input type="text" id="proj-stack" placeholder="Python / Node / Go …">
-      <label>语言/区域标签（可选，国家匹配推荐时按它筛选）</label>
-      <input type="text" id="proj-tags" placeholder="比如 en, us / ja / zh / general">
-      <p><button id="proj-add">加入项目池</button></p>
     </section>
 
     <section class="card" style="margin-top:14px" id="quota-card">
@@ -164,7 +163,13 @@ export function panelHtml() {
     </section>
   </section>
 </main>
-<footer>Oracle实例闲置管家 v1.0.2</footer>
+<div class="sheet-mask" id="sheet-mask"></div>
+<div class="sheet" id="lang-sheet"><div class="handle"></div>
+  <div style="font-weight:600;margin-bottom:6px">网站/项目语言</div>
+  <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
+  <div id="lang-opts"></div>
+</div>
+<footer>Oracle实例闲置管家 v1.0.3</footer>
 <div class="toast" id="toast"></div>
 <script>
 const $=s=>document.querySelector(s);
@@ -172,8 +177,27 @@ function toast(t){const e=$('#toast');e.textContent=t;e.style.display='block';se
 function tick(){const f=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour12:false,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'});$('#clock').textContent=f.format(new Date())}
 tick();setInterval(tick,1000);
 // 主题按北京时间：07:00-18:00 浅色，其余深色（与 vps-panel-cf 相同）
-function theme(){const part=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'numeric',hour12:false}).formatToParts(new Date()).find(p=>p.type==='hour');const h=Number(part&&part.value)%24;document.body.classList.toggle('dark',!(h>=7&&h<18))}
-theme();setInterval(theme,60000);
+// 浅色/深色按北京时间自动：07:00-18:00 浅色，18:00-07:00 深色
+// （与 vps-panel-cf 相同）。手动切换只是临时，存下次边界时刻，
+// 到 07:00/18:00 自动恢复按时间。用 formatToParts 取小时数字，
+// 避免 zh-CN 小时字符串解析成 NaN 的旧 bug。
+function beijingHour(){const part=new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Shanghai',hour:'numeric',hour12:false}).formatToParts(new Date()).find(p=>p.type==='hour');return Number(part&&part.value)%24}
+function autoDark(){const h=beijingHour();return !(h>=7&&h<18)}
+function nextBoundary(){const now=Date.now();const bj=new Date(now+8*3600*1000);
+  const mk=(dayOff,h)=>Date.UTC(bj.getUTCFullYear(),bj.getUTCMonth(),bj.getUTCDate()+dayOff,h)-8*3600*1000;
+  const cands=[mk(0,7),mk(0,18),mk(1,7),mk(1,18)].filter(t=>t>now);return Math.min(...cands)}
+function theme(){
+  let dark=autoDark();
+  try{const o=JSON.parse(localStorage.getItem('theme_override')||'null');
+    if(o&&o.until>Date.now()) dark=!!o.dark; else if(o) localStorage.removeItem('theme_override');}catch(e){}
+  document.body.classList.toggle('dark',dark);
+}
+theme();setInterval(theme,30000);
+$('#theme-btn').onclick=()=>{
+  const dark=!document.body.classList.contains('dark');
+  try{localStorage.setItem('theme_override',JSON.stringify({dark,until:nextBoundary()}))}catch(e){}
+  theme(); toast(dark?'已切深色（临时，到点自动恢复）':'已切浅色（临时，到点自动恢复）');
+};
 $('#gear').onclick=()=>document.getElementById('quota-card').scrollIntoView({behavior:'smooth'});
 // 眼睛开关：灰色斜眼=隐藏，蓝色睁眼=显示（用颜色区分，图标同一）
 document.querySelectorAll('[data-eye]').forEach(b=>b.onclick=()=>{
@@ -223,6 +247,11 @@ function countrySection(m){
       '<br>换 IP 一般还在同一地区（如圣何塞），只是地址变了，国家通常不变；点下面按钮，下次同步时更新 IP 记录并确认国家，国家没变则语言/模板/项目匹配不变</div>'+
     '<p><button class="ghost" data-country-recheck="'+m.id+'"'+(m.country_recheck_pending?' disabled':'')+'>'+
       (m.country_recheck_pending?'已排队，下次同步时更新IP记录':'我换了IP，更新IP记录')+'</button></p>'+
+    '<div class="row"><span>网站/项目语言</span><button class="ghost" data-lang-open="'+m.id+'">'+
+      esc(cm.language_label||'美式英文 en-US')+
+      (cm.language_source==='manual'?'（你选的）':cm.language_source==='country'?'（国家建议）':'（默认）')+' ›</button></div>'+
+    '<div class="muted">自动分配项目：'+
+      ((m.dev_projects&&m.dev_projects.length)?m.dev_projects.map(x=>esc(x.name)+'（'+esc(x.stack||'')+' · '+esc(x.status||'已自动分配')+(x.last_result?' · '+esc(x.last_result):'')+'）').join('、'):'下次同步时自动分配')+'</div>'+
     '<div class="country-edit"><input type="text" data-country-input="'+m.id+'" value="'+esc(m.country_code||'')+'" placeholder="手动国家：US / JP / 美国…，清空=不填">'+
     '<button class="ghost" data-country-save="'+m.id+'">保存</button></div>';
 }
@@ -293,14 +322,14 @@ async function patchSettings(body){
 }
 async function load(){
   try{
-    const {app_name,machines,quota}=await api('/api/machines');
+    const {app_name,machines,quota,languages}=await api('/api/machines'); window.__languages=languages||[]; window.__machines=machines;
     renderQuota(quota);
     applyAppName(app_name);
     $('#login-card').hidden=true;$('#app').hidden=false;
     $('#machines').innerHTML=machines.length?machines.map(machineCard).join(''):'<section class="card">还没有闲置机，在下面添加第一台。</section>';
-    bindSwitches(); bindDeploy(); bindAliveSave(); bindCountry();
+    bindSwitches(); bindDeploy(); bindAliveSave(); bindCountry(); bindLang();
     const {projects}=await api('/api/projects');
-    $('#projects').innerHTML=projects.map(p=>'<div class="row"><span>'+esc(p.name)+'</span><span class="muted">'+esc(p.stack||'')+(p.tags?' · 标签 '+esc(p.tags):'')+'</span></div>').join('')||'<p class="muted">项目池还是空的。</p>';
+    $('#projects').innerHTML=projects.map(p=>'<div class="row"><span>'+esc(p.name)+'</span><span class="muted">'+esc(p.stack||'')+(p.tags?' · 标签 '+esc(p.tags):'')+'</span></div>').join('')||'<p class="muted">内置精选池加载中。</p>';
   }catch(e){ $('#login-card').hidden=false; $('#app').hidden=true; }
 }
 function bindSwitches(){
@@ -335,6 +364,24 @@ function bindCountry(){
     catch(e){ toast('保存失败：'+e.message); }
   });
 }
+
+function bindLang(){
+  document.querySelectorAll('[data-lang-open]').forEach(b=>b.onclick=()=>{
+    const mid=b.dataset.langOpen;
+    const m=(window.__machines||[]).find(x=>x.id===mid)||{};
+    const cur=m.language_code||'';
+    const opts=[{code:'',label:'自动（默认美式英文 en-US / 国家建议）'}].concat(window.__languages||[]);
+    $('#lang-opts').innerHTML=opts.map(o=>'<button class="opt" data-lang-code="'+esc(o.code)+'" data-machine="'+mid+'"><span>'+esc(o.label)+'</span>'+(cur===o.code?'<span class="check">✓</span>':'')+'</button>').join('');
+    $('#sheet-mask').style.display='block'; $('#lang-sheet').style.display='block';
+    document.querySelectorAll('[data-lang-code]').forEach(ob=>ob.onclick=async()=>{
+      try{ await api('/api/machines/'+mid+'/settings',{method:'PATCH',body:JSON.stringify({language_code:ob.dataset.langCode})});
+        toast('语言已保存，下次同步时生效'); }
+      catch(e){ toast('保存失败：'+e.message); }
+      $('#sheet-mask').style.display='none'; $('#lang-sheet').style.display='none'; load();
+    });
+  });
+  $('#sheet-mask').onclick=()=>{ $('#sheet-mask').style.display='none'; $('#lang-sheet').style.display='none'; };
+}
 function bindDeploy(){
   document.querySelectorAll('[data-deploy]').forEach(b=>b.onclick=async()=>{
     try{ await api('/api/machines/'+b.dataset.deploy+'/site/deploy',{method:'POST',body:JSON.stringify({template:'极简博客',title:'My Site'})}); toast('布置任务已排队，该机下次任务结束同步时收到并执行'); load(); }
@@ -363,10 +410,6 @@ $('#app-name-save').onclick=async()=>{
     const r=await api('/api/settings',{method:'PATCH',body:JSON.stringify({app_name:name})});
     applyAppName(r.settings.app_name); toast('名称已保存');
   }catch(e){ toast('保存失败：'+e.message); }
-};
-$('#proj-add').onclick=async()=>{
-  try{ await api('/api/projects',{method:'POST',body:JSON.stringify({name:$('#proj-name').value,repo_url:$('#proj-url').value,stack:$('#proj-stack').value,tags:$('#proj-tags').value})}); load(); }
-  catch(e){ toast('添加失败：'+e.message); }
 };
 $('#monitor-master').onchange=async(e)=>{
   try{ await patchSettings({monitor_master:e.target.checked?1:0}); toast(e.target.checked?'已恢复，下次同步时各机生效':'已暂停，下次同步时各机生效'); }

@@ -18,6 +18,7 @@ import {
   sanitizeOsText, aliveInfo, aliveBaseDateForDays,
   normalizeCountryMode, parseCountryInput, resolveCountry,
   parseProjectTags, recommendProjects, COUNTRY_PROFILES, detectedCountryUpdate, countryRecheckOutcome,
+  LANGUAGES, DEFAULT_LANGUAGE, normalizeLanguage, resolveLanguage, BUILTIN_PROJECTS, autoAssignProjects,
 } from '../src/logic.js';
 import worker from '../src/worker.js';
 import { panelHtml } from '../src/ui.js';
@@ -31,7 +32,7 @@ async function test(name, fn) {
 // ---- D1 适配层（prepare/bind/first/all/run 与 D1 同形）----
 function makeEnv() {
   const db = new DatabaseSync(':memory:');
-  for (const f of ['0001_schema.sql', '0002_quota.sql', '0003_event_sync.sql', '0004_timezone.sql', '0005_timezone_groups.sql', '0006_timezone_utc_only.sql', '0007_os_alive.sql', '0008_country_match.sql', '0009_ip_country_recheck.sql', '0010_country_recheck_button.sql']) {
+  for (const f of ['0001_schema.sql', '0002_quota.sql', '0003_event_sync.sql', '0004_timezone.sql', '0005_timezone_groups.sql', '0006_timezone_utc_only.sql', '0007_os_alive.sql', '0008_country_match.sql', '0009_ip_country_recheck.sql', '0010_country_recheck_button.sql', '0011_auto_projects_language.sql']) {
     db.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8'));
   }
   const DB = {
@@ -387,13 +388,12 @@ await test('配置待下发：改开关/布置网站先排队，下次同步送�
   r = await syncA({ task_results: [{ id: j.commands[0].id, ok: true, result: 'done' }] });
   assert.equal(r.status, 200);
 });
-await test('项目池添加与分配', async () => {
-  let r = await call(env, '/api/projects',
-    post({ name: '示例项目', repo_url: 'https://github.com/example/project', stack: 'Python' }, { cookie }));
-  assert.equal(r.status, 201);
-  const pid = (await r.json()).id;
-  r = await call(env, `/api/machines/${machineA}/dev/assign`, post({ project_id: pid }, { cookie }));
+await test('项目池全自动分配（不用手动添加）', async () => {
+  let r = await call(env, '/api/projects', post({ name: 'x', repo_url: 'https://github.com/example/x' }, { cookie }));
+  assert.equal(r.status, 410);
+  r = await call(env, `/api/machines/${machineA}/dev/assign`, post({}, { cookie }));
   assert.equal(r.status, 200);
+  assert.ok((await r.json()).projects.length >= 1);
 });
 await test('网站语言风格设置位为待定', async () => {
   const r = await call(env, '/api/settings', { headers: { cookie } });
@@ -845,8 +845,8 @@ await test('模式解析：手动覆盖识别、手动模式不偷用识别、�
   assert.equal(m.effective_country, 'US'); assert.equal(m.source, 'manual');
   // 手动模式没填：未确定，不用识别结果凑
   m = resolveCountry({ countryMode: 'manual', detectedCountry: 'JP', autoMatch: true });
-  assert.equal(m.effective_country, null); assert.equal(m.language, 'en');
-  assert.equal(m.label, '未确定，用通用英文');
+  assert.equal(m.effective_country, null); assert.equal(m.language, 'en-US');
+  assert.equal(m.label, '未确定，用美式英文 en-US');
   // 不指定 / 开关关：都用通用英文
   for (const args of [
     { countryMode: 'off', countryCode: 'US', detectedCountry: 'JP', autoMatch: true },
@@ -855,12 +855,12 @@ await test('模式解析：手动覆盖识别、手动模式不偷用识别、�
   ]) {
     m = resolveCountry(args);
     assert.equal(m.effective_country, null);
-    assert.equal(m.language, 'en');
-    assert.equal(m.label, '未确定，用通用英文');
+    assert.equal(m.language, 'en-US');
+    assert.equal(m.label, '未确定，用美式英文 en-US');
   }
   // 什么都没有：未确定
   m = resolveCountry({});
-  assert.equal(m.known, false); assert.equal(m.language, 'en');
+  assert.equal(m.known, false); assert.equal(m.language, 'en-US');
 });
 await test('项目推荐按国家标签筛选，未确定不筛选', () => {
   const projects = [
@@ -895,7 +895,7 @@ await test('添加机器可选国家：填了生效、留空未确定、填错�
   j = await r.json();
   assert.equal(j.country_code, '');
   assert.equal(j.country_mode, 'auto');
-  assert.equal(j.country_match.label, '未确定，用通用英文');
+  assert.equal(j.country_match.label, '未确定，用美式英文 en-US');
   r = await call(env2, '/api/machines', post(
     { name: '填错机', account_type: 'free', country_code: 'XX' }, { cookie: c2 }));
   assert.equal(r.status, 400);
@@ -920,7 +920,7 @@ await test('国家设置往返：模式/手动/开关逐台独立，填错不覆
   r = await patch(machineA, { auto_match: 0 });
   m = (await r.json()).machine;
   assert.equal(m.auto_match, 0);
-  assert.equal(m.country_match.label, '未确定，用通用英文');
+  assert.equal(m.country_match.label, '未确定，用美式英文 en-US');
   list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
   assert.equal(list.machines.find((x) => x.id === machineB).auto_match, 1);
   assert.equal(list.machines.find((x) => x.id === machineB).country_code, '');
@@ -962,24 +962,58 @@ await test('小管家上报识别国家入库，同步回送匹配结果，乱�
     { method: 'PATCH', headers: { 'content-type': 'application/json', cookie },
       body: JSON.stringify({ country_mode: 'auto', country_code: '' }) });
 });
-await test('项目标签入库与按机器推荐接口', async () => {
-  const add = (name, tags) => call(env, '/api/projects',
-    post({ name, repo_url: 'https://github.com/example/' + name, stack: 'Go', tags }, { cookie }));
-  assert.equal((await add('us-proj', 'en,us')).status, 201);
-  assert.equal((await add('ja-proj', 'ja')).status, 201);
-  assert.equal((await add('general-proj', 'general')).status, 201);
+await test('项目池全自动：内置精选、逐台自动分配、不用手动输入', async () => {
   const all = await (await call(env, '/api/projects', { headers: { cookie } })).json();
-  assert.ok(all.projects.find((p) => p.name === 'us-proj').tags.includes('us'));
-  // machineA 识别国家 SG（en-SG 标签含 en）：推荐含 en 的和 general，不含纯 ja
-  const rec = await (await call(env,
-    `/api/projects/recommended?machine_id=${machineA}`, { headers: { cookie } })).json();
-  assert.equal(rec.country_match.effective_country, 'SG');
-  const names = rec.projects.map((p) => p.name);
-  assert.ok(names.includes('us-proj') && names.includes('general-proj'));
-  assert.ok(!names.includes('ja-proj'));
-  // 不指定机器：不筛选
-  const recAll = await (await call(env, '/api/projects/recommended', { headers: { cookie } })).json();
-  assert.ok(recAll.projects.length >= 4);
+  assert.equal(all.auto, true);
+  assert.ok(all.projects.length >= 10 && all.projects.every((p) => p.repo_url.startsWith('https://github.com/')));
+  const post1 = await call(env, '/api/projects', post({ name: 'x', repo_url: 'https://github.com/example/x' }, { cookie }));
+  assert.equal(post1.status, 410);
+  const list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
+  for (const m of list.machines) {
+    assert.ok(m.dev_projects.length >= 1, '每台自动分配项目');
+    assert.ok(m.dev_projects.every((p) => p.repo_url && p.status));
+  }
+  const a = autoAssignProjects({ machineId: 'm1', ramMb: 1024, language: 'en-US' });
+  const b = autoAssignProjects({ machineId: 'm2', ramMb: 1024, language: 'en-US' });
+  assert.ok(a.every((p) => p.minRamMb <= 1024), 'AMD 1GB 只分配轻量项目');
+  assert.notDeepEqual(a.map((p) => p.id), b.map((p) => p.id), '不同机器分配不同项目');
+  assert.deepEqual(a, autoAssignProjects({ machineId: 'm1', ramMb: 1024, language: 'en-US' }), '同台分配确定不变');
+});
+await test('语言可选：默认 en-US、手动优先、国家只建议、逐台隔离往返', async () => {
+  assert.equal(DEFAULT_LANGUAGE, 'en-US');
+  assert.equal(resolveLanguage({}).language, 'en-US');
+  assert.equal(resolveLanguage({ countryMatch: resolveCountry({}) }).source, 'default');
+  const jp = resolveCountry({ countryMode: 'manual', countryCode: 'JP', autoMatch: true });
+  assert.equal(resolveLanguage({ countryMatch: jp }).language, 'ja');
+  assert.equal(resolveLanguage({ languageCode: 'zh-CN', countryMatch: jp }).language, 'zh-CN');
+  assert.equal(normalizeLanguage('xx'), null);
+  const patch = (id, body) => call(env, `/api/machines/${id}/settings`,
+    { method: 'PATCH', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body) });
+  let r = await patch(machineA, { language_code: 'zh-CN' });
+  assert.equal(r.status, 200);
+  let m = (await r.json()).machine;
+  assert.equal(m.language_code, 'zh-CN');
+  assert.equal(m.country_match.language, 'zh-CN');
+  assert.equal(m.country_match.language_source, 'manual');
+  r = await patch(machineA, { language_code: 'bad' });
+  assert.equal(r.status, 400);
+  const list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
+  assert.equal(list.machines.find((x) => x.id === machineA).language_code, 'zh-CN');
+  assert.equal(list.machines.find((x) => x.id === machineB).language_code, '');
+  assert.ok(list.languages.some((l) => l.code === 'en-US'));
+  await patch(machineA, { language_code: '' });
+});
+await test('深浅色按北京时间自动：小时解析不 NaN、手动临时到边界恢复', () => {
+  const html = panelHtml();
+  assert.ok(html.includes("timeZone:'Asia/Shanghai'"));
+  assert.ok(html.includes('h>=7&&h<18'), '07:00-18:00 浅色');
+  assert.ok(html.includes('theme_override') && html.includes('until'), '手动切换临时存边界');
+  for (const [utc, bj] of [[23, 7], [10, 18], [16, 0], [2, 10]]) {
+    const part = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', hour: 'numeric', hour12: false })
+      .formatToParts(new Date(Date.UTC(2026, 11, 21, utc))).find((x) => x.type === 'hour');
+    assert.equal(Number(part.value) % 24, bj);
+    assert.ok(!Number.isNaN(Number(part.value)));
+  }
 });
 await test('界面有国家匹配开关/模式/手动输入，添加机器国家可选', () => {
   const html = panelHtml();
@@ -990,7 +1024,10 @@ await test('界面有国家匹配开关/模式/手动输入，添加机器国家
   assert.ok(html.includes('自动识别') && html.includes('手动输入') && html.includes('不指定'));
   assert.ok(html.includes('data-country-input') && html.includes('data-country-save'));
   assert.ok(html.includes('生效国家'));
-  assert.ok(html.includes('id="proj-tags"'), '项目池要有标签输入');
+  assert.ok(!html.includes('proj-url') && !html.includes('proj-name'), '项目池全自动，不应有手动输入');
+  assert.ok(html.includes('全自动：内置精选项目池'), '项目池要说明全自动');
+  assert.ok(html.includes('lang-sheet') && html.includes('网站/项目语言'), '要有语言底部弹窗');
+  assert.ok(html.includes('theme-btn') && html.includes('nextBoundary'), '要有临时深浅切换');
   const agent = readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8');
   assert.ok(agent.includes('check_public_ip_country'), '小管家要有公网 IP 国家查询');
   assert.ok(html.includes('我换了IP，更新IP记录'), '卡片要有换 IP 更新记录按钮');
@@ -1210,7 +1247,7 @@ await test('主屏幕图标与 manifest：路由、PNG、名称、页面引用�
   const html = panelHtml();
   for (const needle of ['rel="apple-touch-icon"','/apple-touch-icon.png',
       'rel="manifest"','/manifest.webmanifest','rel="icon"','theme-color',
-      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.2'])
+      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.3'])
     assert.ok(html.includes(needle), '页面缺少 ' + needle);
 });
 

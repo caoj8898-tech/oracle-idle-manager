@@ -584,7 +584,7 @@ export const COUNTRY_PROFILES = {
 };
 // 未确定/关闭/未知国家：通用英文，不带国家专属内容。
 export const NEUTRAL_COUNTRY_PROFILE = {
-  countryName: '', language: 'en', styleLabel: '通用英文',
+  countryName: '', language: 'en-US', styleLabel: '美式英文',
   templates: ['极简博客', '技术笔记', '个人主页', '导航页'],
   projectTags: ['en', 'general'],
 };
@@ -623,7 +623,7 @@ export function resolveCountry({ countryMode, countryCode, detectedCountry, auto
     project_tags: [...profile.projectTags],
     label: known
       ? `${profile.countryName}（${effective}）· ${profile.styleLabel} ${profile.language}`
-      : '未确定，用通用英文',
+      : '未确定，用美式英文 en-US',
   };
 }
 // 公网 IP 记录更新判定（无轮询、不每次同步核对）：小管家只在
@@ -691,4 +691,73 @@ export function recommendProjects(projects, match) {
   }).filter((x) => x.score > 0);
   scored.sort((a, b) => b.score - a.score);
   return scored.map((x) => x.p);
+}
+
+// ---- 网站/项目语言：Alex 可选，默认美式英文 en-US ----
+// 手动选择优先于国家自动匹配；国家只做建议（未手动选且国家
+// 确定时按国家语言）；都没定时默认 en-US。
+export const LANGUAGES = [
+  { code: 'en-US', label: '美式英文 en-US' }, { code: 'en-GB', label: '英式英文 en-GB' },
+  { code: 'zh-CN', label: '简体中文 zh-CN' }, { code: 'zh-TW', label: '繁体中文 zh-TW' },
+  { code: 'zh-HK', label: '繁体中文（香港）zh-HK' }, { code: 'ja', label: '日语 ja' },
+  { code: 'ko', label: '韩语 ko' }, { code: 'de', label: '德语 de' },
+  { code: 'fr', label: '法语 fr' }, { code: 'es', label: '西班牙语 es' },
+  { code: 'it', label: '意大利语 it' }, { code: 'nl', label: '荷兰语 nl' },
+  { code: 'pt-BR', label: '巴西葡萄牙语 pt-BR' }, { code: 'en-SG', label: '新加坡英文 en-SG' },
+  { code: 'en-AU', label: '澳式英文 en-AU' }, { code: 'en-IN', label: '印度英文 en-IN' },
+  { code: 'en-CA', label: '加拿大英文 en-CA' },
+];
+export const DEFAULT_LANGUAGE = 'en-US';
+export function normalizeLanguage(code) {
+  const c = String(code ?? '').trim();
+  if (!c) return null;
+  const hit = LANGUAGES.find((l) => l.code.toLowerCase() === c.toLowerCase());
+  return hit ? hit.code : null;
+}
+export function resolveLanguage({ languageCode, countryMatch } = {}) {
+  const manual = normalizeLanguage(languageCode);
+  if (manual) return { language: manual, source: 'manual',
+    label: LANGUAGES.find((l) => l.code === manual).label };
+  if (countryMatch && countryMatch.known && normalizeLanguage(countryMatch.language)) {
+    const code = normalizeLanguage(countryMatch.language);
+    return { language: code, source: 'country',
+      label: LANGUAGES.find((l) => l.code === code).label };
+  }
+  return { language: DEFAULT_LANGUAGE, source: 'default', label: '美式英文 en-US' };
+}
+// ---- 内置精选项目池（全自动，不用 Alex 输入仓库/项目名）----
+// 只放真实、轻量、与他自托管/开发相关的开源项目；逐台自动分配
+// 不同项目，有更新拉增量、真编译/测试/打包。没有随机拉热门仓库。
+// minRamMb：低于此内存不分配（AMD 1GB 只跑轻量项目，单线程限速）。
+export const BUILTIN_PROJECTS = [
+  { id: 'builtin-sing-box', name: 'sing-box', repo_url: 'https://github.com/SagerNet/sing-box', stack: 'Go', tags: 'en,zh,general', minRamMb: 1024 },
+  { id: 'builtin-xray-core', name: 'Xray-core', repo_url: 'https://github.com/XTLS/Xray-core', stack: 'Go', tags: 'en,zh,general', minRamMb: 1024 },
+  { id: 'builtin-jq', name: 'jq', repo_url: 'https://github.com/jqlang/jq', stack: 'C', tags: 'en,general', minRamMb: 512 },
+  { id: 'builtin-flask', name: 'Flask', repo_url: 'https://github.com/pallets/flask', stack: 'Python', tags: 'en,general', minRamMb: 512 },
+  { id: 'builtin-express', name: 'Express', repo_url: 'https://github.com/expressjs/express', stack: 'Node', tags: 'en,general', minRamMb: 512 },
+  { id: 'builtin-gin', name: 'Gin', repo_url: 'https://github.com/gin-gonic/gin', stack: 'Go', tags: 'en,zh,general', minRamMb: 512 },
+  { id: 'builtin-echo', name: 'Echo', repo_url: 'https://github.com/labstack/echo', stack: 'Go', tags: 'en,general', minRamMb: 512 },
+  { id: 'builtin-fd', name: 'fd', repo_url: 'https://github.com/sharkdp/fd', stack: 'Rust', tags: 'en,general', minRamMb: 2048 },
+  { id: 'builtin-ripgrep', name: 'ripgrep', repo_url: 'https://github.com/BurntSushi/ripgrep', stack: 'Rust', tags: 'en,general', minRamMb: 2048 },
+  { id: 'builtin-ruff', name: 'Ruff', repo_url: 'https://github.com/astral-sh/ruff', stack: 'Rust', tags: 'en,general', minRamMb: 2048 },
+  { id: 'builtin-hugo', name: 'Hugo', repo_url: 'https://github.com/gohugoio/hugo', stack: 'Go', tags: 'en,de,fr,es,general', minRamMb: 1024 },
+  { id: 'builtin-caddy', name: 'Caddy', repo_url: 'https://github.com/caddyserver/caddy', stack: 'Go', tags: 'en,general', minRamMb: 1024 },
+];
+function hashStr(str) { let h = 2166136261; for (const ch of String(str)) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619); } return h >>> 0; }
+// 自动分配：按机器 id 确定性打散（每台不同、重启不变），语言标签
+// 对得上的优先，内存不够的项目不分配；默认每台 2 个。
+export function autoAssignProjects({ machineId, ramMb, language, count = 2, projects = BUILTIN_PROJECTS } = {}) {
+  const ram = Number(ramMb) || 1024;
+  const lang = String(language || DEFAULT_LANGUAGE).toLowerCase();
+  const langBase = lang.split('-')[0];
+  return projects
+    .filter((p) => (p.minRamMb || 512) <= ram)
+    .map((p) => {
+      const tags = parseProjectTags(p.tags);
+      const score = (tags.includes(lang) ? 4 : 0) + (tags.includes(langBase) ? 2 : 0)
+        + (tags.includes('general') ? 1 : 0);
+      return { p, score, h: hashStr(`${machineId}:${p.id}`) };
+    })
+    .sort((a, b) => b.score - a.score || a.h - b.h)
+    .slice(0, Math.max(1, count)).map((x) => x.p);
 }

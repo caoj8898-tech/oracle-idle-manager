@@ -10,7 +10,8 @@ import {
   normalizeTimezone, timezoneLabel, taskWindowLabel,
   sanitizeOsText, aliveInfo, aliveBaseDateForDays,
   normalizeCountryMode, parseCountryInput, resolveCountry, detectedCountryUpdate, countryRecheckOutcome,
-  parseProjectTags, recommendProjects,
+  parseProjectTags, recommendProjects, LANGUAGES, normalizeLanguage, resolveLanguage,
+  BUILTIN_PROJECTS, autoAssignProjects,
   windowBeijingLabel, timerCalendarLines,
 } from './logic.js';
 import { panelHtml } from './ui.js';
@@ -121,6 +122,13 @@ async function agentMachine(env, req) {
     .bind(await sha256(token)).first();
 }
 
+function enrichCountry(m) {
+  const cm = resolveCountry({ countryMode: m.country_mode, countryCode: m.country_code,
+    detectedCountry: m.detected_country,
+    autoMatch: m.auto_match === undefined || m.auto_match === null ? true : !!m.auto_match });
+  const lang = resolveLanguage({ languageCode: m.language_code, countryMatch: cm });
+  return { ...cm, language: lang.language, language_source: lang.source, language_label: lang.label };
+}
 function machineView(m) {
   const profile = speedProfile(m.account_type, m.arch || 'AMD');
   const alive = aliveInfo({
@@ -146,11 +154,9 @@ function machineView(m) {
     country_recheck_pending: !!m.country_recheck_pending,
     country_recheck_attempts: Number(m.country_recheck_attempts) || 0,
     auto_match: m.auto_match === undefined || m.auto_match === null ? 1 : (m.auto_match ? 1 : 0),
-    country_match: resolveCountry({
-      countryMode: m.country_mode, countryCode: m.country_code,
-      detectedCountry: m.detected_country,
-      autoMatch: m.auto_match === undefined || m.auto_match === null ? true : !!m.auto_match,
-    }),
+    country_match: enrichCountry(m),
+    language_code: normalizeLanguage(m.language_code) || '',
+    dev_projects: m.dev_projects || [],
     alive_days: alive ? alive.days : null,
     alive_label: alive ? alive.label : '',
     alive_frozen: alive ? alive.frozen : false,
@@ -160,6 +166,28 @@ function machineView(m) {
   };
 }
 
+
+// 内置精选池入库 + 逐台自动分配（幂等）：不用 Alex 输入任何仓库/项目名。
+async function ensureAutoProjects(env, machine) {
+  for (const p of BUILTIN_PROJECTS) {
+    await env.DB.prepare(`INSERT OR IGNORE INTO projects(id,name,repo_url,stack,note,tags,created_at)
+      VALUES(?,?,?,?,?,?,?)`).bind(p.id, p.name, p.repo_url, p.stack, '内置精选', p.tags, nowIso()).run();
+  }
+  const cm = resolveCountry({ countryMode: machine.country_mode, countryCode: machine.country_code,
+    detectedCountry: machine.detected_country,
+    autoMatch: machine.auto_match === undefined || machine.auto_match === null ? true : !!machine.auto_match });
+  const lang = resolveLanguage({ languageCode: machine.language_code, countryMatch: cm });
+  const picked = autoAssignProjects({ machineId: machine.id, ramMb: machine.ram_mb, language: lang.language });
+  for (const p of picked) {
+    await env.DB.prepare(`INSERT OR IGNORE INTO machine_projects(machine_id,project_id,status,assigned_at)
+      VALUES(?,?,'已自动分配',?)`).bind(machine.id, p.id, beijingString()).run();
+  }
+  const { results } = await env.DB.prepare(
+    `SELECT p.id,p.name,p.repo_url,p.stack,p.tags,mp.status,mp.last_result,mp.last_run_at
+     FROM machine_projects mp JOIN projects p ON p.id=mp.project_id
+     WHERE mp.machine_id=? ORDER BY p.name`).bind(machine.id).all();
+  return results;
+}
 async function allSettings(env) {
   const { results } = await env.DB.prepare('SELECT key, value FROM settings').all();
   const settings = Object.fromEntries(results.map((r) => [r.key, r.value]));
@@ -324,12 +352,12 @@ export default {
           defer_nonurgent: quota.defer_nonurgent, pace_tier: quota.pace_tier,
           max_syncs_per_day: quota.max_syncs_per_machine_per_day,
           recheck_country: !!fresh.country_recheck_pending,
-          country_match: resolveCountry({
-            countryMode: fresh.country_mode, countryCode: fresh.country_code,
-            detectedCountry: fresh.detected_country,
-            autoMatch: fresh.auto_match === undefined || fresh.auto_match === null
-              ? true : !!fresh.auto_match,
-          }),
+          language: resolveLanguage({ languageCode: fresh.language_code,
+            countryMatch: resolveCountry({ countryMode: fresh.country_mode,
+              countryCode: fresh.country_code, detectedCountry: fresh.detected_country,
+              autoMatch: fresh.auto_match === undefined || fresh.auto_match === null ? true : !!fresh.auto_match }) }).language,
+          dev_projects: fresh.dev_enabled ? await ensureAutoProjects(env, fresh) : [],
+          country_match: enrichCountry(fresh),
           country_check: {
             detected_country: fresh.detected_country || '',
             ip_changed: countryUpdate.ipChanged,
@@ -358,7 +386,10 @@ export default {
       const { results } = await env.DB.prepare(
         `SELECT m.*, (SELECT COUNT(*) FROM tasks t WHERE t.machine_id=m.id AND t.status='pending')
            AS pending_count FROM machines m ORDER BY m.created_at`).all();
-      return json({ app_name: await appName(env), machines: results.map(machineView), quota: await quotaState(env) });
+      const views = [];
+      for (const m of results) { m.dev_projects = await ensureAutoProjects(env, m); views.push(machineView(m)); }
+      return json({ app_name: await appName(env), machines: views, quota: await quotaState(env),
+        languages: LANGUAGES });
     }
     if (path === '/api/machines' && req.method === 'POST') {
       const b = await req.json().catch(() => ({}));
@@ -436,6 +467,13 @@ export default {
         await env.DB.prepare('UPDATE machines SET timezone=? WHERE id=?')
           .bind(normalizeTimezone(b.timezone), settings[1]).run();
       }
+      if ('language_code' in b) {
+        const raw = String(b.language_code ?? '').trim();
+        const code = raw ? normalizeLanguage(raw) : null;
+        if (raw && !code) return json({ error: 'language_code invalid' }, 400);
+        await env.DB.prepare('UPDATE machines SET language_code=? WHERE id=?')
+          .bind(code, settings[1]).run();
+      }
       if ('country_mode' in b) {
         await env.DB.prepare('UPDATE machines SET country_mode=? WHERE id=?')
           .bind(normalizeCountryMode(b.country_mode), settings[1]).run();
@@ -483,7 +521,7 @@ export default {
       await env.DB.prepare('INSERT INTO tasks(id, machine_id, type, payload, created_at, updated_at) VALUES(?,?,?,?,?,?)')
         .bind(id, deploy[1], 'site_deploy',
           JSON.stringify({ template, title: String(b.title || 'My Site'), domain: String(b.domain || ''),
-            language: match.language, style_label: match.style_label,
+            language: resolveLanguage({ languageCode: dm?.language_code, countryMatch: match }).language, style_label: match.style_label,
             country: match.effective_country }),
           nowIso(), nowIso()).run();
       await env.DB.prepare("UPDATE machines SET site_template=?, site_title=?, site_domain=?, site_status='布置排队中', config_pending=1, pending_since=? WHERE id=?")
@@ -491,8 +529,8 @@ export default {
       return json({ ok: true, task_id: id });
     }
     if (path === '/api/projects' && req.method === 'GET') {
-      const { results } = await env.DB.prepare('SELECT * FROM projects ORDER BY created_at').all();
-      return json({ projects: results.map((p) => ({ ...p, tags: p.tags || '' })) });
+      return json({ projects: BUILTIN_PROJECTS, auto: true,
+        note: '内置精选项目池，逐台自动分配，不用手动输入仓库地址/项目名' });
     }
     // 按某台机器的国家匹配推荐项目：开关开且国家确定时只推标签对得上的，
     // 未确定/关闭时不筛选。?machine_id= 指定机器。
@@ -510,27 +548,14 @@ export default {
       return json({ country_match: match, projects: recommendProjects(results, match) });
     }
     if (path === '/api/projects' && req.method === 'POST') {
-      const b = await req.json().catch(() => ({}));
-      if (!b.name || !b.repo_url) return json({ error: 'name and repo_url required' }, 400);
-      const id = uid();
-      const tags = parseProjectTags(b.tags).join(',');
-      await env.DB.prepare('INSERT INTO projects(id, name, repo_url, stack, note, tags, created_at) VALUES(?,?,?,?,?,?,?)')
-        .bind(id, String(b.name), String(b.repo_url), String(b.stack || ''), String(b.note || ''), tags, nowIso()).run();
-      return json({ ok: true, id }, 201);
+      return json({ error: '项目池已全自动：内置精选池逐台自动分配，不用手动输入' }, 410);
     }
     const assign = path.match(/^\/api\/machines\/([\w-]+)\/dev\/assign$/);
     if (assign && req.method === 'POST') {
-      const b = await req.json().catch(() => ({}));
-      const proj = await env.DB.prepare('SELECT * FROM projects WHERE id=?').bind(b.project_id).first();
-      if (!proj) return json({ error: 'project not found' }, 404);
-      await env.DB.prepare('INSERT OR IGNORE INTO machine_projects(machine_id, project_id) VALUES(?,?)')
-        .bind(assign[1], proj.id).run();
-      const id = uid();
-      await env.DB.prepare('INSERT INTO tasks(id, machine_id, type, payload, created_at, updated_at) VALUES(?,?,?,?,?,?)')
-        .bind(id, assign[1], 'dev_assign', JSON.stringify({ project: proj }), nowIso(), nowIso()).run();
-      await env.DB.prepare('UPDATE machines SET config_pending=1, pending_since=? WHERE id=?')
-        .bind(beijingString(), assign[1]).run();
-      return json({ ok: true, task_id: id });
+      const m = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(assign[1]).first();
+      if (!m) return json({ error: 'machine not found' }, 404);
+      const projects = await ensureAutoProjects(env, m);
+      return json({ ok: true, auto: true, projects });
     }
     if (path === '/api/quota' && req.method === 'GET') {
       return json({ quota: await quotaState(env) });
