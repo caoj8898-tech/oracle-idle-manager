@@ -1210,7 +1210,7 @@ await test('主屏幕图标与 manifest：路由、PNG、名称、页面引用�
   const html = panelHtml();
   for (const needle of ['rel="apple-touch-icon"','/apple-touch-icon.png',
       'rel="manifest"','/manifest.webmanifest','rel="icon"','theme-color',
-      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.1'])
+      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.2'])
     assert.ok(html.includes(needle), '页面缺少 ' + needle);
 });
 

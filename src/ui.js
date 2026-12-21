@@ -164,7 +164,7 @@ export function panelHtml() {
     </section>
   </section>
 </main>
-<footer>Oracle实例闲置管家 v1.0.1</footer>
+<footer>Oracle实例闲置管家 v1.0.2</footer>
 <div class="toast" id="toast"></div>
 <script>
 const $=s=>document.querySelector(s);
