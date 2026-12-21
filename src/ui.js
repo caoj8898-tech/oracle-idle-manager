@@ -159,14 +159,7 @@ export function panelHtml() {
       </div>
       <label>机器名字</label>
       <input type="text" id="new-name" placeholder="比如 闲置机1">
-      <label>区域（如 圣何塞 / 凤凰城，首页按区域分组）</label>
-      <input type="text" id="new-region" placeholder="比如 圣何塞">
-      <label>区域代码（可选，如 us-sanjose-1）</label>
-      <input type="text" id="new-region-code" placeholder="比如 us-sanjose-1">
-      <label>区域国家（可选，如 US，区域标题前显示国旗）</label>
-      <input type="text" id="new-region-country" placeholder="比如 US / JP，留空按识别国家">
-      <label>注册国家（可选，不确定就留空，之后自动识别或再填）</label>
-      <input type="text" id="new-country" placeholder="比如 US / JP / 美国 / 日本，留空=自动识别">
+      <p class="muted">服务商、地区和国旗不用填：装好小管家后按公网 IP 自动识别、默认优先显示；自动查不到时，可在机器详情页填手动备用。</p>
       <p><button id="add-btn">添加并生成安装命令</button></p>
       <p class="muted" id="install-cmd"></p>
     </section>
@@ -226,7 +219,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.7</footer>
+<footer>Oracle实例闲置管家 v1.0.8</footer>
 <div class="toast" id="toast"></div>
 <script>
 const $=s=>document.querySelector(s);
@@ -645,11 +638,6 @@ $('#login-btn').onclick=async()=>{
 $('#add-btn').onclick=async()=>{
   try{
     const body={name:$('#new-name').value||'闲置机',account_type:accountType};
-    const country=$('#new-country').value.trim();
-    if(country) body.country_code=country;
-    const region=$('#new-region').value.trim(); if(region) body.region_name=region;
-    const regionCode=$('#new-region-code').value.trim(); if(regionCode) body.region_code=regionCode;
-    const regionCountry=$('#new-region-country').value.trim(); if(regionCountry) body.region_country=regionCountry;
     const r=await api('/api/machines',{method:'POST',body:JSON.stringify(body)});
     $('#install-cmd').textContent='在实例里运行一次（令牌只显示这一次）：'+r.install_command;
     load();

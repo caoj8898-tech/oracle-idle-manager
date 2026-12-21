@@ -1046,10 +1046,13 @@ await test('深浅色按北京时间自动：小时解析不 NaN、手动临时�
     assert.ok(!Number.isNaN(Number(part.value)));
   }
 });
-await test('界面有国家匹配开关/模式/手动输入，添加机器国家可选', () => {
+await test('界面有国家匹配开关/模式/手动输入，添加表单已精简', () => {
   const html = panelHtml();
-  assert.ok(html.includes('id="new-country"'), '添加机器要有可选国家输入');
-  assert.ok(html.includes('注册国家（可选'));
+  for (const gone of ['id="new-region"','id="new-region-code"','id="new-region-country"','id="new-country"'])
+    assert.ok(!html.includes(gone), '首页添加表单不应再有手动输入 ' + gone);
+  assert.ok(html.includes('id="account-type"') && html.includes('id="new-name"') && html.includes('id="add-btn"'), '添加表单只留账号类型+机器名字+按钮');
+  assert.ok(html.includes('服务商、地区和国旗不用填') && html.includes('按公网 IP 自动识别、默认优先显示'), '添加表单要注明自动识别');
+  assert.ok(html.includes('data-geo-input') && html.includes('服务商/地区（手动备用）'), '手动备用保留在详情页');
   assert.ok(html.includes('data-switch="auto_match"'), '卡片要有国家匹配开关');
   assert.ok(html.includes('data-country-mode'), '卡片要有模式选择');
   assert.ok(html.includes('自动识别') && html.includes('手动输入') && html.includes('不指定'));
@@ -1301,7 +1304,7 @@ await test('主屏幕图标与 manifest：路由、PNG、名称、页面引用�
   const html = panelHtml();
   for (const needle of ['rel="apple-touch-icon"','/apple-touch-icon.png',
       'rel="manifest"','/manifest.webmanifest','rel="icon"','theme-color',
-      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.7'])
+      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.8'])
     assert.ok(html.includes(needle), '页面缺少 ' + needle);
 });
 
@@ -1383,7 +1386,7 @@ await test('首页区域分组与详情页界面：国旗、无 Oracle 标记、
   for (const k of ['region-card', 'flagSvg', 'data-region-key', 'data-open-detail',
     'detailHtml', '运行情况', '今日出站 / 入站', '网站与项目', '开关拨动立即保存',
     '已立即保存，下次同步时机器生效', 'arch-arm', 'arch-amd', '∞ 无限期',
-    'id="new-region"', 'id="detail-back"'])
+    'id="detail-back"'])
     assert.ok(html.includes(k), '界面缺少 ' + k);
   assert.ok(!html.includes('ORACLE_MARK'), '实例前面不加 Oracle 标记');
   const row = html.slice(html.indexOf('function instanceRow'), html.indexOf('function regionCard'));
@@ -1391,7 +1394,7 @@ await test('首页区域分组与详情页界面：国旗、无 Oracle 标记、
   assert.ok(row.indexOf('∞ 无限期') >= 0 || row.includes('aliveMeta'), '无限期在存活天数前');
   const agent = readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8');
   assert.ok(agent.includes('detect_cpu_percent') && agent.includes('cpu_percent'), '小管家上报详情运行数据');
-  assert.ok(agent.includes('v1.0.7'));
+  assert.ok(agent.includes('v1.0.8'));
 });
 
 
