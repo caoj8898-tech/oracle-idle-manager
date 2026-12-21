@@ -143,12 +143,18 @@ export function panelHtml() {
   </section>
 
   <section id="app" hidden>
-    <div class="banner paused" id="paused-banner">任务总开关已暂停。暂停将在每台机器下次任务结束同步时生效（正在跑的任务不会被打断），之后本地不再开始新任务；恢复同样在下次同步时生效。机器和数据都保留。</div>
+    <div id="home-view">
+      <div class="banner paused" id="paused-banner">任务总开关已暂停。暂停将在每台机器下次任务结束同步时生效（正在跑的任务不会被打断），之后本地不再开始新任务；恢复同样在下次同步时生效。机器和数据都保留。</div>
+      <div class="sortbar" id="sortbar"><span>拖动区域卡片调整顺序，松手自动保存；轻点任意处退出</span><button class="sortexit" id="sortExit" type="button">退出排序</button></div>
+      <div class="grid" id="machines"></div>
+    </div>
+    <section id="detail" hidden></section>
+
+    <div id="settings-view" hidden>
+    <button class="backlink" id="settings-back">‹ 返回</button>
+    <h2 style="margin:4px 0 10px">设置</h2>
     <p class="muted">平时小管家在本地静默跑定时任务，不向面板发定时请求；只有打开面板时才拉最新快照，数据截至每台机器上次任务同步。 <button class="ghost" id="refresh-btn">手动刷新</button></p>
     <p class="muted">任务固定按 UTC 白天运行，不分区域时区：UTC 07:30~20:00 之间启动（北京时间 15:30~次日 04:00），带随机延迟错开；UTC 凌晨 00:00~07:00 不运行（北京时间 08:00~15:00），长任务最晚 22:30 UTC 停下。面板时间按北京时间显示，流量账期恒按 UTC 自然月。</p>
-    <div class="sortbar" id="sortbar"><span>拖动区域卡片调整顺序，松手自动保存；轻点任意处退出</span><button class="sortexit" id="sortExit" type="button">退出排序</button></div>
-    <div class="grid" id="machines"></div>
-    <section id="detail" hidden></section>
 
     <section class="card" style="margin-top:14px">
       <h2>添加闲置机</h2>
@@ -210,6 +216,7 @@ export function panelHtml() {
       <p><button id="app-name-save">保存名称</button></p>
       <p class="muted">名称是文字输入，点保存才生效；开关拨动仍然自动保存。</p>
     </section>
+    </div>
 
   </section>
 </main>
@@ -219,7 +226,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.8</footer>
+<footer>Oracle实例闲置管家 v1.0.9</footer>
 <div class="toast" id="toast"></div>
 <script>
 const $=s=>document.querySelector(s);
@@ -248,7 +255,10 @@ $('#theme-btn').onclick=()=>{
   try{localStorage.setItem('theme_override',JSON.stringify({dark,until:nextBoundary()}))}catch(e){}
   theme(); toast(dark?'已切深色（临时，到点自动恢复）':'已切浅色（临时，到点自动恢复）');
 };
-$('#gear').onclick=()=>document.getElementById('quota-card').scrollIntoView({behavior:'smooth'});
+function showSettings(){ window.__detailId=null; $('#detail').hidden=true; $('#home-view').hidden=true; $('#settings-view').hidden=false; window.scrollTo(0,0); }
+function showHome(){ $('#settings-view').hidden=true; $('#detail').hidden=true; $('#home-view').hidden=false; window.scrollTo(0,0); }
+$('#gear').onclick=showSettings;
+$('#settings-back').onclick=showHome;
 // 眼睛开关：灰色斜眼=隐藏，蓝色睁眼=显示（用颜色区分，图标同一）
 document.querySelectorAll('[data-eye]').forEach(b=>b.onclick=()=>{
   const i=document.getElementById(b.dataset.eye);
@@ -477,8 +487,7 @@ function openDetail(id){
   const m=(window.__machines||[]).find(x=>x.id===id); if(!m)return;
   window.__detailId=id;
   const d=$('#detail'); d.innerHTML=detailHtml(m); d.hidden=false;
-  $('#machines').hidden=true;
-  document.querySelectorAll('#app > section.card, #app > p, #sortbar').forEach(e=>e.hidden=true);
+  $('#home-view').hidden=true; $('#settings-view').hidden=true;
   $('#detail-back').onclick=closeDetail;
   bindSwitches(); bindDeploy(); bindAliveSave(); bindCountry(); bindLang(); bindRegionSave(); bindGeoSave();
   window.scrollTo(0,0);
@@ -486,8 +495,7 @@ function openDetail(id){
 function closeDetail(){
   window.__detailId=null;
   $('#detail').hidden=true; $('#detail').innerHTML='';
-  $('#machines').hidden=false;
-  document.querySelectorAll('#app > section.card, #app > p, #sortbar').forEach(e=>e.hidden=false);
+  showHome();
 }
 function bindRegionSave(){
   document.querySelectorAll('[data-region-save]').forEach(b=>b.onclick=async()=>{
@@ -561,7 +569,7 @@ async function load(){
     applyAppName(app_name);
     $('#login-card').hidden=true;$('#app').hidden=false;
     const byId={}; machines.forEach(m=>byId[m.id]=m);
-    $('#machines').innerHTML=machines.length?window.__regions.map(g=>regionCard(g,byId)).join(''):'<section class="card">还没有闲置机，在下面添加第一台。</section>';
+    $('#machines').innerHTML=machines.length?window.__regions.map(g=>regionCard(g,byId)).join(''):'<section class="card">还没有闲置机，点右上角齿轮到设置里添加第一台。</section>';
     document.querySelectorAll('[data-open-detail]').forEach(el=>el.onclick=()=>{
       if(editMode) return; // 排序中轻点退出，不进详情
       openDetail(el.dataset.openDetail);

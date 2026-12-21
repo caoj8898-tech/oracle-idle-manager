@@ -1053,6 +1053,11 @@ await test('界面有国家匹配开关/模式/手动输入，添加表单已精
   assert.ok(html.includes('id="account-type"') && html.includes('id="new-name"') && html.includes('id="add-btn"'), '添加表单只留账号类型+机器名字+按钮');
   assert.ok(html.includes('服务商、地区和国旗不用填') && html.includes('按公网 IP 自动识别、默认优先显示'), '添加表单要注明自动识别');
   assert.ok(html.includes('data-geo-input') && html.includes('服务商/地区（手动备用）'), '手动备用保留在详情页');
+  const homePart=html.slice(html.indexOf('id="home-view"'), html.indexOf('id="settings-view"'));
+  assert.ok(homePart.includes('id="machines"') && !homePart.includes('添加闲置机') && !homePart.includes('项目池'), '首页只有区域/机器卡片');
+  const settingsPart=html.slice(html.indexOf('id="settings-view"'));
+  assert.ok(settingsPart.includes('添加闲置机') && settingsPart.includes('项目池（开发任务）') && settingsPart.includes('额度与数据密度'), '添加等板块在设置里');
+  assert.ok(html.includes('showSettings') && html.includes('settings-back'), '齿轮进设置、返回回首页');
   assert.ok(html.includes('data-switch="auto_match"'), '卡片要有国家匹配开关');
   assert.ok(html.includes('data-country-mode'), '卡片要有模式选择');
   assert.ok(html.includes('自动识别') && html.includes('手动输入') && html.includes('不指定'));
@@ -1304,7 +1309,7 @@ await test('主屏幕图标与 manifest：路由、PNG、名称、页面引用�
   const html = panelHtml();
   for (const needle of ['rel="apple-touch-icon"','/apple-touch-icon.png',
       'rel="manifest"','/manifest.webmanifest','rel="icon"','theme-color',
-      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.8'])
+      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.9'])
     assert.ok(html.includes(needle), '页面缺少 ' + needle);
 });
 
@@ -1394,7 +1399,7 @@ await test('首页区域分组与详情页界面：国旗、无 Oracle 标记、
   assert.ok(row.indexOf('∞ 无限期') >= 0 || row.includes('aliveMeta'), '无限期在存活天数前');
   const agent = readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8');
   assert.ok(agent.includes('detect_cpu_percent') && agent.includes('cpu_percent'), '小管家上报详情运行数据');
-  assert.ok(agent.includes('v1.0.8'));
+  assert.ok(agent.includes('v1.0.9'));
 });
 
 
