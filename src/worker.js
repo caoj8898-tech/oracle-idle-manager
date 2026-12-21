@@ -1,0 +1,611 @@
+// Oracle实例闲置管家 — Cloudflare Worker 骨架
+// 未部署。部署时 Alex 自己设置 PANEL_PASSWORD 密钥和 D1 database_id，仓库里没有真实域名和密钥。
+import {
+  speedProfile, clampSpeedCap, trafficProgress, clampDailyCap,
+  syncAllowed, beijingString, SITE_TEMPLATES, MACHINE_SWITCHES,
+  DEFAULT_APP_NAME, validateAppName,
+  QUOTA_CAPS, normalizeDensity, normalizeCountMode, clampManualCount,
+  effectiveMachineCount, estimateDailyUsage, paceTierForUsage, clampPaceTier,
+  beijingDayFraction, beijingDayKey, calibrationStale, applyCalibration, endpointCost,
+  normalizeTimezone, timezoneLabel, taskWindowLabel,
+  sanitizeOsText, aliveInfo, aliveBaseDateForDays,
+  normalizeCountryMode, parseCountryInput, resolveCountry, detectedCountryUpdate, countryRecheckOutcome,
+  parseProjectTags, recommendProjects,
+  windowBeijingLabel, timerCalendarLines,
+} from './logic.js';
+import { panelHtml } from './ui.js';
+import { AGENT_SCRIPT } from './agent-script.js';
+
+const json = (obj, status = 200, extra = {}) =>
+  new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json', ...extra } });
+
+async function sha256(text) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+const uid = () => crypto.randomUUID();
+const nowIso = () => new Date().toISOString();
+
+async function setSetting(env, key, value) {
+  await env.DB.prepare(
+    'INSERT INTO settings(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value'
+  ).bind(key, String(value)).run();
+}
+
+// 每日硬上限 + 自计量：请求/读/写合并在 quota_counter 一行一次写完，
+// 任一指标超硬上限直接 429，保护全账号共享免费额度。
+// 同时按实时用量节奏定档（只在档位变化时多写一次设置），跨天自动恢复 0 档。
+async function quotaGate(env, path) {
+  const caps = { ...QUOTA_CAPS, requests: clampDailyCap(env.DAILY_REQUEST_CAP) };
+  const day = beijingDayKey();
+  const cost = endpointCost(path);
+  const row = await env.DB.prepare(
+    `INSERT INTO quota_counter(day, requests, reads, writes) VALUES(?,1,?,?)
+     ON CONFLICT(day) DO UPDATE SET requests=requests+1, reads=reads+excluded.reads,
+       writes=writes+excluded.writes
+     RETURNING requests, reads, writes`
+  ).bind(day, cost.reads, cost.writes).first();
+  if (!row || row.requests > caps.requests || row.reads > caps.reads || row.writes > caps.writes) {
+    return false;
+  }
+  // 节奏定档：当天档位只升不降（防抖），第二天 pace_day 不同自动从 0 重新算。
+  const settings = await allSettings(env);
+  const storedTier = settings.pace_day === day ? clampPaceTier(settings.pace_tier) : 0;
+  const tier = Math.max(storedTier, paceTierForUsage({
+    used: row, caps, elapsedFraction: beijingDayFraction(),
+  }));
+  if (tier !== storedTier || settings.pace_day !== day) {
+    await setSetting(env, 'pace_tier', tier);
+    await setSetting(env, 'pace_day', day);
+  }
+  return true;
+}
+
+// 额度状态：实际台数、有效台数、密度、档位、间隔、估算、今日自计量。
+async function quotaState(env) {
+  const settings = await allSettings(env);
+  const countRow = await env.DB.prepare('SELECT COUNT(*) AS c FROM machines').first();
+  const actualCount = Number(countRow?.c) || 0;
+  const countMode = normalizeCountMode(settings.quota_count_mode);
+  const manualCount = clampManualCount(settings.quota_manual_count);
+  const effectiveCount = effectiveMachineCount({ countMode, manualCount, actualCount });
+  const density = normalizeDensity(settings.quota_density);
+  const day = beijingDayKey();
+  const paceTier = settings.pace_day === day ? clampPaceTier(settings.pace_tier) : 0;
+  const monitorOn = settings.monitor_master !== '0';
+  const plan = estimateDailyUsage({ effectiveCount, density, paceTier, monitorOn });
+  const usage = await env.DB.prepare(
+    'SELECT requests, reads, writes FROM quota_counter WHERE day=?'
+  ).bind(day).first();
+  let accountUsage = null;
+  try { accountUsage = JSON.parse(settings.calibration_account_usage || 'null'); } catch { accountUsage = null; }
+  return {
+    actual_count: actualCount, count_mode: countMode, manual_count: manualCount,
+    effective_count: effectiveCount, density, pace_tier: paceTier, monitor_on: monitorOn,
+    sync_detail: plan.syncDetail,
+    defer_nonurgent: plan.deferNonUrgent,
+    syncs_per_machine_per_day: plan.syncsPerMachinePerDay,
+    max_syncs_per_machine_per_day: plan.maxSyncsPerMachinePerDay,
+    panel_refresh_sec: plan.panelRefreshSec,
+    breakdown: plan.breakdown,
+    estimate: plan.estimate, budget: plan.budget, caps: plan.caps,
+    today_usage: {
+      requests: Math.ceil(usage?.requests || 0),
+      reads: Math.ceil(usage?.reads || 0),
+      writes: Math.ceil(usage?.writes || 0),
+    },
+    calibration: {
+      last_check: settings.calibration_last_check || '',
+      account_usage: accountUsage,
+      error: settings.calibration_error || '',
+      token_configured: !!env.CF_ANALYTICS_TOKEN,
+    },
+  };
+}
+
+async function sessionUser(env, req) {
+  const cookie = req.headers.get('cookie') || '';
+  const m = cookie.match(/session=([A-Za-z0-9-]+)/);
+  if (!m) return false;
+  const row = await env.DB.prepare('SELECT token_hash FROM sessions WHERE token_hash=? AND expires_at>?')
+    .bind(await sha256(m[1]), nowIso()).first();
+  return !!row;
+}
+
+async function agentMachine(env, req) {
+  const auth = req.headers.get('authorization') || '';
+  const token = auth.replace(/^Bearer\s+/i, '');
+  if (!token) return null;
+  return env.DB.prepare('SELECT * FROM machines WHERE agent_token_hash=?')
+    .bind(await sha256(token)).first();
+}
+
+function machineView(m) {
+  const profile = speedProfile(m.account_type, m.arch || 'AMD');
+  const alive = aliveInfo({
+    createdAt: m.created_at, firstSeenAt: m.first_seen_at,
+    aliveBaseDate: m.alive_base_date, lastSyncAt: m.last_sync_at,
+  });
+  return {
+    ...m, agent_token_hash: undefined, last_public_ip_hash: undefined,
+    config_pending: !!m.config_pending,
+    pending_count: Number(m.pending_count) || 0,
+    // 面板看到的是上次任务同步时的快照，不假装实时。
+    data_as_of: m.last_sync_at ? `数据截至上次任务同步（${m.last_sync_at} 北京时间）` : '尚未同步过',
+    timezone: normalizeTimezone(m.timezone),
+    timezone_label: timezoneLabel(m.timezone),
+    task_window_label: taskWindowLabel(m.timezone),
+    window_beijing: windowBeijingLabel(m.timezone),
+    os_pretty: m.os_pretty || '', kernel: m.kernel || '',
+    country_mode: normalizeCountryMode(m.country_mode),
+    country_code: m.country_code || '',
+    detected_country: m.detected_country || '',
+    country_checked_at: m.country_checked_at || '',
+    last_ip_changed_at: m.last_ip_changed_at || '',
+    country_recheck_pending: !!m.country_recheck_pending,
+    country_recheck_attempts: Number(m.country_recheck_attempts) || 0,
+    auto_match: m.auto_match === undefined || m.auto_match === null ? 1 : (m.auto_match ? 1 : 0),
+    country_match: resolveCountry({
+      countryMode: m.country_mode, countryCode: m.country_code,
+      detectedCountry: m.detected_country,
+      autoMatch: m.auto_match === undefined || m.auto_match === null ? true : !!m.auto_match,
+    }),
+    alive_days: alive ? alive.days : null,
+    alive_label: alive ? alive.label : '',
+    alive_frozen: alive ? alive.frozen : false,
+    speed_label: profile.label,
+    speed_cap_mbps: clampSpeedCap(m.account_type, m.arch || 'AMD', m.speed_cap_mbps),
+    progress: trafficProgress({ machineId: m.id, monthOutGB: m.month_out_gb }),
+  };
+}
+
+async function allSettings(env) {
+  const { results } = await env.DB.prepare('SELECT key, value FROM settings').all();
+  const settings = Object.fromEntries(results.map((r) => [r.key, r.value]));
+  settings.app_name = validateAppName(settings.app_name) || DEFAULT_APP_NAME;
+  return settings;
+}
+async function appName(env) {
+  return (await allSettings(env)).app_name;
+}
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    const path = url.pathname;
+    if (path === '/' && req.method === 'GET') {
+      return new Response(panelHtml(), { headers: { 'content-type': 'text/html; charset=utf-8' } });
+    }
+    // 小管家脚本由面板自己下发：安装命令里的地址就是你打开面板的地址，
+    // 不写死任何域名，部署到哪个子域名都能直接装。
+    if (path === '/agent/idle-agent.sh' && req.method === 'GET') {
+      return new Response(AGENT_SCRIPT, {
+        headers: { 'content-type': 'text/x-shellscript; charset=utf-8', 'cache-control': 'no-store' },
+      });
+    }
+    if (!path.startsWith('/api/')) return json({ error: 'not found' }, 404);
+    if (!(await quotaGate(env, path))) return json({ error: 'daily quota cap reached' }, 429);
+
+    // ---- 登录（占位实现：密码来自部署密钥 PANEL_PASSWORD）----
+    if (path === '/api/login' && req.method === 'POST') {
+      if (!env.PANEL_PASSWORD) return json({ error: 'PANEL_PASSWORD secret not set' }, 503);
+      const { password } = await req.json().catch(() => ({}));
+      if (!password || (await sha256(password)) !== (await sha256(env.PANEL_PASSWORD))) {
+        return json({ error: 'wrong password' }, 401);
+      }
+      const token = uid();
+      const expires = new Date(Date.now() + 7 * 86400e3).toISOString();
+      await env.DB.prepare('INSERT INTO sessions(token_hash, created_at, expires_at) VALUES(?,?,?)')
+        .bind(await sha256(token), nowIso(), expires).run();
+      return json({ ok: true }, 200, {
+        'set-cookie': `session=${token}; HttpOnly; Path=/; Max-Age=604800; SameSite=Lax`,
+      });
+    }
+
+    // ---- 小管家同步接口（事件驱动，没有心跳/定时请求）----
+    // 只在三种时候被调用：安装注册一次、本地任务结束/失败后、手动同步。
+    // 一次同步双向完成：小管家送上任务结果+流量计数，面板回送最新配置
+    // 和排队的命令（布置网站/分配项目），待下发标记随之清除。
+    if (path === '/api/agent/sync' && req.method === 'POST') {
+      const m = await agentMachine(env, req);
+      if (!m) return json({ error: 'bad agent token' }, 401);
+      const day = beijingDayKey();
+      const syncsToday = m.syncs_day === day ? m.syncs_today : 0;
+      if (!syncAllowed(syncsToday)) {
+        // 超上限：结果留在小管家本地队列合并，明天或下一次同步一起带上。
+        return json({ error: 'sync daily cap', max_syncs_per_day: 12 }, 429);
+      }
+      const b = await req.json().catch(() => ({}));
+      const arch = String(b.arch || '').toUpperCase().includes('ARM') || b.arch === 'aarch64' ? 'ARM'
+        : (b.arch ? 'AMD' : m.arch);
+      // 送上来的任务结果逐条落库（本地队列合并后可能有多条）。
+      for (const r of Array.isArray(b.task_results) ? b.task_results.slice(0, 20) : []) {
+        if (!r || !r.id) continue;
+        await env.DB.prepare('UPDATE tasks SET status=?, result=?, updated_at=? WHERE id=? AND machine_id=?')
+          .bind(r.ok ? 'done' : 'failed', String(r.result || ''), nowIso(), String(r.id), m.id).run();
+      }
+      const osPretty = sanitizeOsText(b.os_pretty);
+      // 公网 IP 国家：只在安装时识别一次；换 IP 后由 Alex 点面板
+      // 按钮「我换了IP，更新IP记录」排队，下次同步回送
+      // recheck_country 标记，小管家查一次并补报结果。普通任务
+      // 结束同步不查 IP，面板也不采信普通同步上报的国家/IP，
+      // 避免每次同步核对。面板只存 IP 哈希，不存明文。手动国家
+      // 始终优先（resolveCountry），重查不影响手动设置。
+      const syncEvent = ['install', 'task_end', 'manual'].includes(b.event) ? b.event : 'task_end';
+      const isRecheckReport = b.country_recheck_done === true;
+      const shouldCheckCountry = syncEvent === 'install' || isRecheckReport;
+      let countryUpdate = {
+        detectedCountry: m.detected_country || null,
+        ipHash: m.last_public_ip_hash || null, ipChanged: false, countryChanged: false, checked: false,
+      };
+      if (shouldCheckCountry) {
+        // 兜底交叉核对只在安装/重查时用：Cloudflare 请求自带的
+        // cf.country / CF-IPCountry，以及 CF-Connecting-IP。
+        const publicIpRaw = String(b.public_ip || req.headers.get('cf-connecting-ip') || '').trim();
+        const publicIp = /^[0-9a-fA-F:.]{3,45}$/.test(publicIpRaw) ? publicIpRaw : '';
+        countryUpdate = detectedCountryUpdate({
+          previousCountry: m.detected_country,
+          previousIpHash: m.last_public_ip_hash,
+          publicIpHash: publicIp ? await sha256(publicIp) : null,
+          reportedCountry: b.detected_country,
+          fallbackCountry: req.cf?.country || req.headers.get('cf-ipcountry'),
+          ipChanged: b.ip_changed === true,
+          forceUpdate: isRecheckReport,
+          // 旧版小管家不带 country_check_ok：报了合法国家就按查成功算（兼容）。
+          checkOk: b.country_check_ok === true
+            || (!('country_check_ok' in b) && !!parseCountryInput(b.detected_country)),
+        });
+      }
+      // 重查失败保留排队再试一次，第二次仍失败清除，避免无限循环。
+      const recheckOutcome = countryRecheckOutcome({
+        pending: m.country_recheck_pending, attempts: m.country_recheck_attempts,
+        reportedDone: isRecheckReport, checked: countryUpdate.checked,
+      });
+      const countryCheckedAt = countryUpdate.checked ? beijingString() : (m.country_checked_at || null);
+      const lastIpChangedAt = countryUpdate.ipChanged ? beijingString() : (m.last_ip_changed_at || null);
+      const kernel = sanitizeOsText(b.kernel, 40);
+      await env.DB.prepare(`UPDATE machines SET arch=?, cpu_cores=?, ram_mb=?,
+        os_pretty=COALESCE(NULLIF(?,''),os_pretty), kernel=COALESCE(NULLIF(?,''),kernel),
+        detected_country=?, last_public_ip_hash=?, country_checked_at=?,
+        last_ip_changed_at=?, country_recheck_pending=?, country_recheck_attempts=?,
+        first_seen_at=COALESCE(first_seen_at,?),
+        today_up_gb=?, today_down_gb=?, month_out_gb=?, current_task=?,
+        site_status=COALESCE(?,site_status), dev_status=COALESCE(?,dev_status),
+        last_sync_at=?, last_sync_event=?, syncs_today=?, syncs_day=?,
+        config_pending=0, pending_since=NULL WHERE id=?`)
+        .bind(arch, b.cpu_cores ?? m.cpu_cores, b.ram_mb ?? m.ram_mb,
+          osPretty, kernel, countryUpdate.detectedCountry, countryUpdate.ipHash,
+          countryCheckedAt, lastIpChangedAt, recheckOutcome.pending ? 1 : 0, recheckOutcome.attempts, nowIso(),
+          Number(b.today_up_gb) || 0, Number(b.today_down_gb) || 0, Number(b.month_out_gb) || 0,
+          b.current_task ?? null, b.site_status ?? null, b.dev_status ?? null,
+          beijingString(), syncEvent,
+          syncsToday + 1, day, m.id).run();
+      const quota = await quotaState(env);
+      // 暂停状态也在这次同步送达：小管家收到后不再开始新任务，
+      // 暂停期间不派发排队命令（命令留着，恢复后下次同步再送）。
+      let commands = [];
+      if (quota.monitor_on) {
+        const { results } = await env.DB.prepare(
+          "SELECT * FROM tasks WHERE machine_id=? AND status='pending' ORDER BY created_at LIMIT 5"
+        ).bind(m.id).all();
+        commands = results;
+        for (const t of commands) {
+          await env.DB.prepare("UPDATE tasks SET status='dispatched', updated_at=? WHERE id=?")
+            .bind(nowIso(), t.id).run();
+        }
+      }
+      const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
+      return json({
+        ok: true, paused: !quota.monitor_on, commands,
+        config: {
+          timezone: normalizeTimezone(fresh.timezone),
+          timer_calendar: timerCalendarLines(fresh.timezone),
+          site_enabled: !!fresh.site_enabled, dev_enabled: !!fresh.dev_enabled,
+          traffic_enabled: !!fresh.traffic_enabled, monitor_enabled: !!fresh.monitor_enabled,
+          speed: speedProfile(m.account_type, arch || 'AMD'),
+          density: quota.density, sync_detail: quota.sync_detail,
+          defer_nonurgent: quota.defer_nonurgent, pace_tier: quota.pace_tier,
+          max_syncs_per_day: quota.max_syncs_per_machine_per_day,
+          recheck_country: !!fresh.country_recheck_pending,
+          country_match: resolveCountry({
+            countryMode: fresh.country_mode, countryCode: fresh.country_code,
+            detectedCountry: fresh.detected_country,
+            autoMatch: fresh.auto_match === undefined || fresh.auto_match === null
+              ? true : !!fresh.auto_match,
+          }),
+          country_check: {
+            detected_country: fresh.detected_country || '',
+            ip_changed: countryUpdate.ipChanged,
+            // 同地区换 IP 国家通常不变：country_changed=false 时
+            // 语言/模板/项目匹配不变，只有国家真变了才更新匹配。
+            country_changed: !!countryUpdate.countryChanged,
+            matching_unchanged: countryUpdate.checked && !countryUpdate.countryChanged,
+            checked: countryUpdate.checked,
+            country_checked_at: fresh.country_checked_at || '',
+            last_ip_changed_at: fresh.last_ip_changed_at || '',
+            recheck_pending: !!fresh.country_recheck_pending,
+            recheck_retained: recheckOutcome.retained,
+            recheck_cleared: recheckOutcome.cleared,
+          },
+        },
+      });
+    }
+
+    // ---- 面板接口（登录后）----
+    if (!(await sessionUser(env, req))) return json({ error: 'login required' }, 401);
+
+    if (path === '/api/machines' && req.method === 'GET') {
+      // 打开面板才同步最新数据：读 D1 快照；全账号校准也只在这里做，
+      // 上次检查超过 6 小时且设了只读令牌才查，没令牌不外呼。
+      await maybeCalibrate(env);
+      const { results } = await env.DB.prepare(
+        `SELECT m.*, (SELECT COUNT(*) FROM tasks t WHERE t.machine_id=m.id AND t.status='pending')
+           AS pending_count FROM machines m ORDER BY m.created_at`).all();
+      return json({ app_name: await appName(env), machines: results.map(machineView), quota: await quotaState(env) });
+    }
+    if (path === '/api/machines' && req.method === 'POST') {
+      const b = await req.json().catch(() => ({}));
+      // 添加时第一步先选账号类型，没选不让加。
+      if (!['free', 'upgraded'].includes(b.account_type)) {
+        return json({ error: 'account_type required: free or upgraded' }, 400);
+      }
+      // 时间固定 UTC，不做时区选择；旧客户端传来的 timezone 一律
+      // 忽略并归一化为 UTC（兼容，不报错）。
+      const timezone = normalizeTimezone(b.timezone);
+      // 注册国家可选：可以不填（自动识别/通用英文）；填了就校验，
+      // 接受 ISO 两字母代码或常见国家名，填错拒绝且不建机器。
+      let countryCode = null;
+      if ('country_code' in b && String(b.country_code ?? '').trim() !== '') {
+        countryCode = parseCountryInput(b.country_code);
+        if (!countryCode) return json({ error: 'country_code invalid: use ISO code like US/JP or a country name' }, 400);
+      }
+      const countryMode = 'country_mode' in b ? normalizeCountryMode(b.country_mode)
+        : (countryCode ? 'manual' : 'auto');
+      const autoMatch = 'auto_match' in b ? (b.auto_match ? 1 : 0) : 1;
+      const id = uid();
+      const token = uid() + uid();
+      await env.DB.prepare(`INSERT INTO machines(id, name, account_type, timezone, agent_token_hash, created_at,
+          country_mode, country_code, auto_match)
+        VALUES(?,?,?,?,?,?,?,?,?)`)
+        .bind(id, String(b.name || '闲置机'), b.account_type, timezone, await sha256(token), nowIso(),
+          countryMode, countryCode, autoMatch).run();
+      return json({
+        id, timezone, country_mode: countryMode, country_code: countryCode || '',
+        auto_match: autoMatch,
+        country_match: resolveCountry({
+          countryMode, countryCode, detectedCountry: null, autoMatch: !!autoMatch,
+        }),
+        install_command: `curl -fsSL ${url.origin}/agent/idle-agent.sh | bash -s -- --panel ${url.origin} --token ${token}`,
+        note: '令牌只显示这一次；命令里的地址就是当前面板地址，不用改',
+      }, 201);
+    }
+    // 「我换了IP，更新IP记录」按钮：只排队，不立刻联系机器。换 IP
+    // 一般还在同一地区（如圣何塞），只是地址变了、国家通常不变；
+    // 下次同步回送 recheck_country 标记，小管家查一次并补报后清除。
+    const recheck = path.match(/^\/api\/machines\/([\w-]+)\/country\/recheck$/);
+    if (recheck && req.method === 'POST') {
+      const m = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(recheck[1]).first();
+      if (!m) return json({ error: 'machine not found' }, 404);
+      await env.DB.prepare(
+        'UPDATE machines SET country_recheck_pending=1, country_recheck_attempts=0, config_pending=1, pending_since=? WHERE id=?'
+      ).bind(beijingString(), recheck[1]).run();
+      const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(recheck[1]).first();
+      return json({ ok: true, machine: machineView(fresh), country_recheck_pending: true });
+    }
+    const settings = path.match(/^\/api\/machines\/([\w-]+)\/settings$/);
+    if (settings && req.method === 'PATCH') {
+      const b = await req.json().catch(() => ({}));
+      // 国家手动输入先校验：填错直接拒绝，不动这台机器的任何旧设置。
+      // 空字符串表示清除手动国家。接受 ISO 代码或常见国家名。
+      let countryCode; // undefined=没传，null=清除，字符串=新代码
+      if ('country_code' in b) {
+        const parsed = parseCountryInput(b.country_code);
+        if (parsed === null) {
+          return json({ error: 'country_code invalid: use ISO code like US/JP or a country name' }, 400);
+        }
+        countryCode = parsed === '' ? null : parsed;
+      }
+      // 开关拨动自动保存：只接受已知开关字段，逐台独立更新。
+      // auto_match（国家匹配总开关）也在开关列表里，拨动即保存。
+      for (const key of MACHINE_SWITCHES) {
+        if (key in b) {
+          await env.DB.prepare(`UPDATE machines SET ${key}=? WHERE id=?`)
+            .bind(b[key] ? 1 : 0, settings[1]).run();
+        }
+      }
+      if ('timezone' in b) {
+        // 固定 UTC：任何传入值都归一化为 UTC 存回（兼容旧客户端），
+        // 待下发标记在下面统一打，下次同步时小管家按 UTC 定时器跑。
+        await env.DB.prepare('UPDATE machines SET timezone=? WHERE id=?')
+          .bind(normalizeTimezone(b.timezone), settings[1]).run();
+      }
+      if ('country_mode' in b) {
+        await env.DB.prepare('UPDATE machines SET country_mode=? WHERE id=?')
+          .bind(normalizeCountryMode(b.country_mode), settings[1]).run();
+      }
+      if (countryCode !== undefined) {
+        await env.DB.prepare('UPDATE machines SET country_code=? WHERE id=?')
+          .bind(countryCode, settings[1]).run();
+      }
+      if ('alive_days_manual' in b) {
+        // 存活天数手动改（typed number + Save）：反推基准日存下，
+        // 之后照常按日历日累计；只改这一台，非法值拒绝且不覆盖。
+        const baseDate = aliveBaseDateForDays(b.alive_days_manual);
+        if (!baseDate) return json({ error: 'alive_days_manual must be an integer 1-36500' }, 400);
+        await env.DB.prepare('UPDATE machines SET alive_base_date=? WHERE id=?')
+          .bind(baseDate, settings[1]).run();
+      }
+      if ('speed_cap_mbps' in b) {
+        const m = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(settings[1]).first();
+        if (!m) return json({ error: 'machine not found' }, 404);
+        const cap = clampSpeedCap(m.account_type, m.arch || 'AMD', b.speed_cap_mbps);
+        await env.DB.prepare('UPDATE machines SET speed_cap_mbps=? WHERE id=?').bind(cap, settings[1]).run();
+      }
+      // 配置已存面板，标待下发：该机下次任务结束同步时送达并生效。
+      await env.DB.prepare('UPDATE machines SET config_pending=1, pending_since=? WHERE id=?')
+        .bind(beijingString(), settings[1]).run();
+      const m = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(settings[1]).first();
+      if (!m) return json({ error: 'machine not found' }, 404);
+      return json({ ok: true, machine: machineView(m), pending_sync: true });
+    }
+    const deploy = path.match(/^\/api\/machines\/([\w-]+)\/site\/deploy$/);
+    if (deploy && req.method === 'POST') {
+      const b = await req.json().catch(() => ({}));
+      // 模板没指定时按该机国家匹配推荐的第一套；语言/风格随任务下发，
+      // 内容仍是 Alex 自己的真实内容，未确定国家就是通用英文。
+      const dm = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(deploy[1]).first();
+      const match = resolveCountry({
+        countryMode: dm?.country_mode, countryCode: dm?.country_code,
+        detectedCountry: dm?.detected_country,
+        autoMatch: !dm || dm.auto_match === undefined || dm.auto_match === null
+          ? true : !!dm.auto_match,
+      });
+      const template = SITE_TEMPLATES.includes(b.template) ? b.template
+        : (match.templates[0] || '极简博客');
+      const id = uid();
+      await env.DB.prepare('INSERT INTO tasks(id, machine_id, type, payload, created_at, updated_at) VALUES(?,?,?,?,?,?)')
+        .bind(id, deploy[1], 'site_deploy',
+          JSON.stringify({ template, title: String(b.title || 'My Site'), domain: String(b.domain || ''),
+            language: match.language, style_label: match.style_label,
+            country: match.effective_country }),
+          nowIso(), nowIso()).run();
+      await env.DB.prepare("UPDATE machines SET site_template=?, site_title=?, site_domain=?, site_status='布置排队中', config_pending=1, pending_since=? WHERE id=?")
+        .bind(template, String(b.title || 'My Site'), String(b.domain || ''), beijingString(), deploy[1]).run();
+      return json({ ok: true, task_id: id });
+    }
+    if (path === '/api/projects' && req.method === 'GET') {
+      const { results } = await env.DB.prepare('SELECT * FROM projects ORDER BY created_at').all();
+      return json({ projects: results.map((p) => ({ ...p, tags: p.tags || '' })) });
+    }
+    // 按某台机器的国家匹配推荐项目：开关开且国家确定时只推标签对得上的，
+    // 未确定/关闭时不筛选。?machine_id= 指定机器。
+    if (path === '/api/projects/recommended' && req.method === 'GET') {
+      const mid = url.searchParams.get('machine_id') || '';
+      const m = mid
+        ? await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(mid).first() : null;
+      const match = resolveCountry({
+        countryMode: m?.country_mode, countryCode: m?.country_code,
+        detectedCountry: m?.detected_country,
+        autoMatch: !m || m.auto_match === undefined || m.auto_match === null
+          ? true : !!m.auto_match,
+      });
+      const { results } = await env.DB.prepare('SELECT * FROM projects ORDER BY created_at').all();
+      return json({ country_match: match, projects: recommendProjects(results, match) });
+    }
+    if (path === '/api/projects' && req.method === 'POST') {
+      const b = await req.json().catch(() => ({}));
+      if (!b.name || !b.repo_url) return json({ error: 'name and repo_url required' }, 400);
+      const id = uid();
+      const tags = parseProjectTags(b.tags).join(',');
+      await env.DB.prepare('INSERT INTO projects(id, name, repo_url, stack, note, tags, created_at) VALUES(?,?,?,?,?,?,?)')
+        .bind(id, String(b.name), String(b.repo_url), String(b.stack || ''), String(b.note || ''), tags, nowIso()).run();
+      return json({ ok: true, id }, 201);
+    }
+    const assign = path.match(/^\/api\/machines\/([\w-]+)\/dev\/assign$/);
+    if (assign && req.method === 'POST') {
+      const b = await req.json().catch(() => ({}));
+      const proj = await env.DB.prepare('SELECT * FROM projects WHERE id=?').bind(b.project_id).first();
+      if (!proj) return json({ error: 'project not found' }, 404);
+      await env.DB.prepare('INSERT OR IGNORE INTO machine_projects(machine_id, project_id) VALUES(?,?)')
+        .bind(assign[1], proj.id).run();
+      const id = uid();
+      await env.DB.prepare('INSERT INTO tasks(id, machine_id, type, payload, created_at, updated_at) VALUES(?,?,?,?,?,?)')
+        .bind(id, assign[1], 'dev_assign', JSON.stringify({ project: proj }), nowIso(), nowIso()).run();
+      await env.DB.prepare('UPDATE machines SET config_pending=1, pending_since=? WHERE id=?')
+        .bind(beijingString(), assign[1]).run();
+      return json({ ok: true, task_id: id });
+    }
+    if (path === '/api/quota' && req.method === 'GET') {
+      return json({ quota: await quotaState(env) });
+    }
+    if (path === '/api/settings' && req.method === 'GET') {
+      return json({ settings: await allSettings(env), quota: await quotaState(env) });
+    }
+    if (path === '/api/settings' && req.method === 'PATCH') {
+      const b = await req.json().catch(() => ({}));
+      // 软件名称是文字输入，点保存才提交；不能为空，最长 40 字。
+      if ('app_name' in b) {
+        const name = validateAppName(b.app_name);
+        if (!name) return json({ error: 'app_name must be 1-40 characters' }, 400);
+        await setSetting(env, 'app_name', name);
+      }
+      // 额度与数据密度：台数模式/密度/总开关拨动即保存；滑杆台数点保存才提交，
+      // 后端钳制 1~30，且有效台数不低于实际台数，选错也突破不了硬上限。
+      if ('quota_count_mode' in b) await setSetting(env, 'quota_count_mode', normalizeCountMode(b.quota_count_mode));
+      if ('quota_manual_count' in b) await setSetting(env, 'quota_manual_count', clampManualCount(b.quota_manual_count));
+      if ('quota_density' in b) await setSetting(env, 'quota_density', normalizeDensity(b.quota_density));
+      if ('monitor_master' in b) await setSetting(env, 'monitor_master', b.monitor_master ? '1' : '0');
+      // 总开关/密度是给小管家的配置：全部机器标待下发，下次各自同步时生效。
+      // 总开关暂停不会立刻停掉正在跑的任务，这一点界面上明说。
+      if ('quota_density' in b || 'monitor_master' in b) {
+        await env.DB.prepare('UPDATE machines SET config_pending=1, pending_since=?')
+          .bind(beijingString()).run();
+      }
+      return json({ ok: true, settings: await allSettings(env), quota: await quotaState(env) });
+    }
+    return json({ error: 'not found' }, 404);
+  },
+
+};
+
+
+// 全账号用量校准（无 Cron）：打开面板时调用，上次检查超过 6 小时才查。
+// 只读令牌在密钥 CF_ANALYTICS_TOKEN；没令牌不外呼。失败保持原档位，
+// 并记下检查时间，6 小时内不再重试，避免每次开面板都外呼。
+async function maybeCalibrate(env) {
+  if (!env.CF_ANALYTICS_TOKEN) return;
+  const settings = await allSettings(env);
+  if (settings.monitor_master === '0') return;
+  if (!calibrationStale(new Date(), settings.calibration_last_check || '')) return;
+  const day = beijingDayKey();
+  const prevTier = settings.pace_day === day ? clampPaceTier(settings.pace_tier) : 0;
+  let result;
+  try {
+    result = { ok: true, accountUsage: await fetchAccountUsage(env) };
+  } catch (e) {
+    result = { ok: false, error: String(e && e.message || e) };
+  }
+  const applied = applyCalibration(prevTier, result);
+  await setSetting(env, 'calibration_last_check', new Date().toISOString());
+  if (result.ok) {
+    await setSetting(env, 'calibration_account_usage', JSON.stringify(result.accountUsage));
+    await setSetting(env, 'calibration_error', '');
+    await setSetting(env, 'pace_tier', Math.max(prevTier, applied.tier));
+    await setSetting(env, 'pace_day', day);
+  } else {
+    await setSetting(env, 'calibration_error', result.error);
+  }
+}
+
+// Cloudflare 全账号用量（骨架）：GraphQL 查 Workers 请求 + D1 读/写。
+// 字段名按 vps-panel-cf 已用写法，真实部署时以 CF 返回为准微调。
+async function fetchAccountUsage(env) {
+  const headers = { authorization: `Bearer ${env.CF_ANALYTICS_TOKEN}`, 'content-type': 'application/json' };
+  let accountId = env.CF_ACCOUNT_ID || '';
+  if (!accountId) {
+    const r = await fetch('https://api.cloudflare.com/client/v4/accounts', { headers });
+    if (!r.ok) throw new Error(`accounts ${r.status}`);
+    const j = await r.json();
+    accountId = j?.result?.[0]?.id || '';
+    if (!accountId) throw new Error('no account id');
+  }
+  const since = new Date(Date.now() - beijingDayFraction() * 86400e3).toISOString();
+  const query = `query($tag:String!,$since:Time!){
+    viewer{ accounts(filter:{accountTag:$tag}){
+      workersInvocationsAdaptive(limit:1,filter:{datetime_geq:$since}){ sum{ requests } }
+      d1AnalyticsAdaptiveGroups(limit:1,filter:{datetime_geq:$since}){ sum{ rowsRead rowsWritten } }
+    } } }`;
+  const r = await fetch('https://api.cloudflare.com/client/v4/graphql', {
+    method: 'POST', headers,
+    body: JSON.stringify({ query, variables: { tag: accountId, since } }),
+  });
+  if (!r.ok) throw new Error(`graphql ${r.status}`);
+  const j = await r.json();
+  const acct = j?.data?.viewer?.accounts?.[0];
+  if (!acct) throw new Error('graphql empty');
+  return {
+    requests: acct.workersInvocationsAdaptive?.[0]?.sum?.requests || 0,
+    reads: acct.d1AnalyticsAdaptiveGroups?.[0]?.sum?.rowsRead || 0,
+    writes: acct.d1AnalyticsAdaptiveGroups?.[0]?.sum?.rowsWritten || 0,
+  };
+}

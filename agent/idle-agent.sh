@@ -1,0 +1,418 @@
+#!/usr/bin/env bash
+# Oracle实例闲置管家 — 实例小管家（骨架）
+# 事件驱动、本地静默运行：本地定时器按计划跑任务，平时不联系面板，
+# 没有心跳、没有定时请求。只在三种时候同步一次：
+#   1) 安装注册时；2) 本地任务结束/失败后；3) 手动运行 sync。
+# 一次同步双向完成：送上任务结果和流量计数，取回最新配置和排队命令。
+# 同步失败或超过每日上限（每台每天最多 12 次）时，结果留在本地队列
+# 合并攒着，下一次同步一起带上。
+# 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
+set -u
+
+VERSION="v1.0.0"
+INSTALL_DIR="/opt/idle-agent"
+CONF="$INSTALL_DIR/agent.conf"
+CACHE="$INSTALL_DIR/config.cache"      # 上次同步拿到的配置，本地任务照它跑
+QUEUE="$INSTALL_DIR/result-queue.jsonl" # 没送出去的任务结果，合并攒批
+SYNC_STATE="$INSTALL_DIR/sync-state"   # 北京时间日期 + 今天已同步次数
+COUNTRY_FILE="$INSTALL_DIR/detected-country" # 旧版国家缓存（兼容读取）
+IP_STATE_FILE="$INSTALL_DIR/public-ip-state" # 上次公网 IP + 识别国家 + 检查时间
+PANEL_URL=""
+AGENT_TOKEN=""
+MAX_SYNCS_PER_DAY=12
+
+# ---------- 配置 ----------
+load_conf() {
+  if [ -f "$CONF" ]; then
+    # shellcheck disable=SC1090
+    . "$CONF"
+  fi
+}
+save_conf() {
+  mkdir -p "$INSTALL_DIR"
+  umask 077
+  printf 'PANEL_URL=%s\nAGENT_TOKEN=%s\n' "$PANEL_URL" "$AGENT_TOKEN" > "$CONF"
+  chmod 600 "$CONF"
+}
+mask_token() {
+  if [ -n "$AGENT_TOKEN" ]; then echo "********"; else echo "未配置"; fi
+}
+# 缓存配置默认值：还没同步过时只跑网站相关，不跑流量任务。
+PAUSED=0; SITE_ENABLED=1; DEV_ENABLED=1; TRAFFIC_ENABLED=0; SYNC_DETAIL="summary"; RECHECK_COUNTRY=0
+load_cache() {
+  if [ -f "$CACHE" ]; then
+    # shellcheck disable=SC1090
+    . "$CACHE"
+  fi
+  # 旧缓存里可能有 TIMEZONE=... 一行，读进来也忽略：时间固定 UTC。
+}
+
+# ---------- 时间（固定 UTC，不做时区分组/选择）----------
+# 甲骨文各区域官方计量统一按 UTC：流量月账期按 UTC 自然月，
+# 1 日 00:00 UTC 重置（= 北京时间 1 日 08:00）。每日任务节奏也
+# 固定按 UTC 白天：UTC 07:30~20:00 之间启动，UTC 凌晨 00:00~07:00
+# 不运行。显示用北京时间。不假设实例本地时区，全部显式指定。
+utc_month_key() { TZ=UTC date '+%Y-%m'; }
+utc_now() { TZ=UTC date '+%Y-%m-%d %H:%M:%S'; }
+utc_hour() { TZ=UTC date '+%H' | sed 's/^0//'; }
+# 任务启动窗口（UTC 白天）：07:00~22:00 才能开始新任务，
+# UTC 凌晨 00:00~07:00 睡觉时间绝不启动；22:30 UTC 硬截止，
+# 长任务单次上限 150 分钟，到截止还没跑完就停下剩余任务。
+MAX_TASK_MINUTES=150
+in_task_window() { h="$(utc_hour)"; [ "${h:-0}" -ge 7 ] && [ "${h:-0}" -lt 22 ]; }
+past_cutoff() { [ "$(TZ=UTC date '+%H%M')" -ge 2230 ]; }
+beijing_now() { TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S'; }
+beijing_day_key() { TZ=Asia/Shanghai date '+%Y-%m-%d'; }
+
+# ---------- 本机识别 ----------
+detect_arch() {
+  case "$(uname -m)" in
+    aarch64|arm64) echo "ARM" ;;
+    *) echo "AMD" ;;
+  esac
+}
+detect_cpu() { nproc 2>/dev/null || echo 1; }
+detect_ram_mb() { awk '/MemTotal/{printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 0; }
+# 系统版本：/etc/os-release 的 PRETTY_NAME（如 Ubuntu 24.04.1 LTS），
+# 同步时上报给面板显示；内核版本一并上报。读不到就报空，面板保留旧值。
+detect_os_pretty() {
+  sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | head -n 1 | tr -d '"'
+}
+detect_kernel() { uname -r 2>/dev/null || echo ""; }
+# JSON 字符串转义（系统名里可能有引号/反斜杠，不能拼坏同步请求）。
+json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+
+# 公网 IP 国家：只在安装时识别一次，普通任务结束同步不查 IP。
+# 换 IP 后 Alex 点面板按钮排队，下次同步回送 recheck_country
+# 标记，小管家才查一次 Cloudflare trace（ip 和 loc 一起返回）
+# 并补报结果；菜单里也可手动更新。换 IP 一般还在同一地区
+# （如圣何塞），只是地址变了、国家通常不变：更新 IP 记录并
+# 确认国家即可，国家没变则语言/模板/项目匹配不变。查询失败保留旧缓存、不挡
+# 同步和任务，面板保留排队再试一次，第二次失败就清除。
+CACHED_PUBLIC_IP=""; CACHED_COUNTRY=""; CACHED_CHECKED_AT=""
+PUBLIC_IP=""; DETECTED_COUNTRY=""; IP_CHANGED=0; COUNTRY_CHECK_OK=0
+load_ip_cache() {
+  CACHED_PUBLIC_IP=""; CACHED_COUNTRY=""; CACHED_CHECKED_AT=""
+  if [ -f "$IP_STATE_FILE" ]; then
+    read -r CACHED_PUBLIC_IP CACHED_COUNTRY CACHED_CHECKED_AT < "$IP_STATE_FILE" || true
+  elif [ -s "$COUNTRY_FILE" ]; then
+    # 旧版只缓存了国家、没存 IP：下次检查按首次记录 IP 处理。
+    CACHED_COUNTRY="$(cat "$COUNTRY_FILE" 2>/dev/null)"
+  fi
+  case "$CACHED_COUNTRY" in [A-Z][A-Z]) ;; *) CACHED_COUNTRY="" ;; esac
+}
+save_ip_cache() { # save_ip_cache IP 国家
+  mkdir -p "$INSTALL_DIR"
+  printf '%s %s %s\n' "$1" "$2" "$(beijing_now | tr ' ' '_')" > "$IP_STATE_FILE"
+  printf '%s' "$2" > "$COUNTRY_FILE"
+}
+check_public_ip_country() {
+  load_ip_cache
+  PUBLIC_IP=""; DETECTED_COUNTRY="$CACHED_COUNTRY"; IP_CHANGED=0; COUNTRY_CHECK_OK=0
+  local trace ip loc
+  trace="$(curl -fsS --max-time 5 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)" || trace=""
+  ip="$(printf '%s\n' "$trace" | sed -n 's/^ip=//p' | head -n 1 | tr -d '\r')"
+  loc="$(printf '%s\n' "$trace" | sed -n 's/^loc=//p' | head -n 1 | tr -d '\r')"
+  # 查不到/格式不对：保留旧缓存，这次不报 IP，
+  # 面板还能用请求自带的 Cloudflare 信息兜底核对。
+  case "$ip" in *[!0-9a-fA-F:.]*|'') return 0 ;; esac
+  case "$loc" in [A-Z][A-Z]) ;; *) return 0 ;; esac
+  [ "$loc" = "XX" ] && return 0
+  COUNTRY_CHECK_OK=1
+  PUBLIC_IP="$ip"
+  if [ -n "$CACHED_PUBLIC_IP" ] && [ "$ip" = "$CACHED_PUBLIC_IP" ]; then
+    # IP 没变：这次是安装或按钮重查才查的，用新 loc 更新国家
+    # （IP 国家库可能已变），ip_changed 保持 0。
+    DETECTED_COUNTRY="$loc"
+    save_ip_cache "$ip" "$loc"
+    return 0
+  fi
+  # 首次记录或 IP 变了：用这次 loc 更新国家。
+  [ -n "$CACHED_PUBLIC_IP" ] && IP_CHANGED=1
+  DETECTED_COUNTRY="$loc"
+  save_ip_cache "$ip" "$loc"
+}
+
+# 网卡累计流量（骨架占位为 0；每日/UTC 月差分统计在正式版里做，
+# 月差分以 UTC 月初计数为基准，不看实例本地时区）。
+net_totals_gb() { echo "0 0 0"; }
+
+# ---------- 同步（唯一的网络出口）----------
+syncs_today() {
+  local day count
+  day="$(beijing_day_key)"
+  if [ -f "$SYNC_STATE" ]; then
+    read -r saved_day count < "$SYNC_STATE" || true
+    if [ "${saved_day:-}" = "$day" ]; then echo "${count:-0}"; return; fi
+  fi
+  echo 0
+}
+record_sync() {
+  mkdir -p "$INSTALL_DIR"
+  printf '%s %s\n' "$(beijing_day_key)" "$(( $(syncs_today) + 1 ))" > "$SYNC_STATE"
+}
+queue_result() { # queue_result JSON一行
+  mkdir -p "$INSTALL_DIR"
+  printf '%s\n' "$1" >> "$QUEUE"
+}
+queued_results_json() {
+  if [ -s "$QUEUE" ]; then paste -sd, "$QUEUE"; else echo ""; fi
+}
+
+# sync_once 事件名(install/task_end/manual) [recheck]
+# 普通同步不查 IP；只有安装、菜单手动重查（第二个参数 recheck）、
+# 或上次同步回送了 recheck_country 标记时，才在同步前查一次。
+# 同步回送 recheck_country 时查完立即补报一次（只补报一轮，
+# 失败时面板保留排队，下一次普通同步再试，不在这里循环）。
+# 成功：清空本地队列、更新缓存配置、执行面板回送的排队命令（骨架只记录）。
+# 失败/超上限：结果留在队列，下一次同步合并带上，本地任务照常跑。
+sync_once() {
+  local event="${1:-manual}" want_recheck="${2:-}"
+  load_conf
+  [ -n "$PANEL_URL" ] && [ -n "$AGENT_TOKEN" ] || { echo "还没配置面板地址和令牌，先运行安装。"; return 1; }
+  if [ "$(syncs_today)" -ge "$MAX_SYNCS_PER_DAY" ]; then
+    echo "今天同步已达上限 ${MAX_SYNCS_PER_DAY} 次，结果先攒在本地队列，明天一起送。"
+    return 1
+  fi
+  local arch cpu ram up down month results body resp os_pretty kernel
+  arch="$(detect_arch)"; cpu="$(detect_cpu)"; ram="$(detect_ram_mb)"
+  os_pretty="$(json_escape "$(detect_os_pretty)")"; kernel="$(json_escape "$(detect_kernel)")"
+  read -r up down month <<EOF
+$(net_totals_gb)
+EOF
+  load_cache
+  local recheck_done=0
+  PUBLIC_IP=""; IP_CHANGED=0; COUNTRY_CHECK_OK=0
+  load_ip_cache; DETECTED_COUNTRY="$CACHED_COUNTRY"
+  if [ "$event" = "install" ] || [ "$want_recheck" = "recheck" ] || [ "$RECHECK_COUNTRY" = "1" ]; then check_public_ip_country; recheck_done=1; fi
+  results="$(queued_results_json)"
+  body="{\"event\":\"$event\",\"arch\":\"$arch\",\"cpu_cores\":$cpu,\"ram_mb\":$ram,\"os_pretty\":\"$os_pretty\",\"kernel\":\"$kernel\",\"detected_country\":\"$DETECTED_COUNTRY\",\"public_ip\":\"$PUBLIC_IP\",\"ip_changed\":$([ "$IP_CHANGED" = 1 ] && echo true || echo false),\"country_check_ok\":$([ "$COUNTRY_CHECK_OK" = 1 ] && echo true || echo false),\"country_recheck_done\":$([ "$recheck_done" = 1 ] && echo true || echo false),\"today_up_gb\":$up,\"today_down_gb\":$down,\"month_out_gb\":$month,\"utc_month\":\"$(utc_month_key)\",\"task_results\":[$results]}"
+  resp="$(curl -fsS -X POST -H "Authorization: Bearer $AGENT_TOKEN" \
+    -H 'content-type: application/json' -d "$body" "$PANEL_URL/api/agent/sync")" || {
+    echo "同步失败，结果保留在本地队列，本地任务不受影响。"
+    return 1
+  }
+  record_sync
+  : > "$QUEUE" 2>/dev/null || true
+  apply_config "$resp"
+  echo "同步完成（$event，北京时间 $(beijing_now)，今天第 $(syncs_today) 次）。"
+  case "$resp" in
+    *'"paused":true'*) echo "面板已暂停：本地不再开始新任务，恢复后在下一次同步时自动继续。" ;;
+  esac
+  case "$resp" in
+    *'"commands":[{'}*) echo "收到面板排队命令（骨架：正式执行逻辑待下一版，见 run_task）。" ;;
+  esac
+  # 面板排队了重查且这次还没查：现在查一次并补报结果。
+  # 这次已经查过还排队，说明查询失败、面板保留再试一次，
+  # 等下一次普通同步，不在这里循环补报。
+  if [ "$recheck_done" = "0" ]; then
+    case "$resp" in
+      *'"recheck_country":true'*)
+        echo "面板已排队更新 IP 记录，现在查一次公网 IP 并补报（同地区换 IP 国家通常不变）。"
+        sync_once manual recheck || true
+        ;;
+    esac
+  fi
+}
+
+# 把面板回送的配置存进缓存，本地定时任务照缓存跑，不用问面板。
+apply_config() {
+  local resp="$1" paused site dev traffic detail recheck
+  load_cache
+  case "$resp" in *'"paused":true'*) paused=1 ;; *) paused=0 ;; esac
+  case "$resp" in *'"site_enabled":true'*) site=1 ;; *) site=0 ;; esac
+  case "$resp" in *'"dev_enabled":true'*) dev=1 ;; *) dev=0 ;; esac
+  case "$resp" in *'"traffic_enabled":true'*) traffic=1 ;; *) traffic=0 ;; esac
+  detail="$(printf '%s' "$resp" | sed -n 's/.*"sync_detail":"\([a-z]*\)".*/\1/p')"
+  case "$resp" in *'"recheck_country":true'*) recheck=1 ;; *) recheck=0 ;; esac
+  # 面板回送的 timezone 一律忽略：时间固定 UTC，不做选择。
+  mkdir -p "$INSTALL_DIR"
+  printf 'PAUSED=%s\nSITE_ENABLED=%s\nDEV_ENABLED=%s\nTRAFFIC_ENABLED=%s\nSYNC_DETAIL=%s\nRECHECK_COUNTRY=%s\n' \
+    "$paused" "$site" "$dev" "$traffic" "${detail:-summary}" "$recheck" > "$CACHE"
+}
+
+# ---------- 本地定时任务（静默运行，不联系面板）----------
+# 由 systemd timer 在本地触发（见 install_units），节奏按 UTC 白天，
+# 带随机延迟错开各台机器。任务只认已知类型，绝不执行任意命令；
+# 正式布置/编译/备份逻辑在下一版实现，骨架只记录结果进队列。
+run_task() {
+  local type="$1"
+  case "$type" in
+    site_check)  echo "网站自检（骨架：正式逻辑待下一版）" ;;
+    dev_build)   echo "开发项目增量拉取+编译测试（骨架：待下一版）" ;;
+    traffic_job) echo "真实备份/同步任务（骨架：待下一版）" ;;
+    *) echo "未知任务类型，拒绝执行：$type"; return 1 ;;
+  esac
+}
+
+run_local_tasks() {
+  load_cache
+  # 定时触发时先过窗口检查：UTC 凌晨睡觉时间不开始任何任务
+  # （比如机器半夜重启补触发、时钟漂移）。菜单里手动选 2 是
+  # 你亲自点的，不拦。
+  if [ "${1:-}" != "manual" ] && ! in_task_window; then
+    echo "现在是 UTC $(utc_now)，不在白天任务窗口（UTC 07:00~22:00），本次不运行。"
+    return 0
+  fi
+  load_conf
+  if [ "$PAUSED" = "1" ]; then
+    echo "面板已暂停（上次同步得知），本地不开始新任务。"
+    return 0
+  fi
+  local ran=0 type
+  for type in site_check dev_build traffic_job; do
+    # 硬截止：22:30 UTC 后不再开始下一项，长任务不拖进凌晨
+    # （单次任务上限 ${MAX_TASK_MINUTES} 分钟，正式执行逻辑用
+    # timeout 强制，骨架任务瞬间完成，只做开始前检查）。
+    if past_cutoff; then
+      echo "已过 22:30 UTC 硬截止，剩余任务今天不再开始。"
+      break
+    fi
+    case "$type" in
+      site_check)  [ "$SITE_ENABLED" = "1" ] || continue ;;
+      dev_build)   [ "$DEV_ENABLED" = "1" ] || continue ;;
+      traffic_job) [ "$TRAFFIC_ENABLED" = "1" ] || continue ;;
+    esac
+    if run_task "$type"; then
+      queue_result "{\"id\":\"\",\"ok\":true,\"result\":\"$type done $(beijing_now)\"}"
+    else
+      queue_result "{\"id\":\"\",\"ok\":false,\"result\":\"$type failed $(beijing_now)\"}"
+    fi
+    ran=$((ran + 1))
+  done
+  echo "本地任务跑完 $ran 项（UTC 月账期 $(utc_month_key)），现在同步一次送结果。"
+  sync_once task_end || true
+}
+
+# 本地定时器：systemd timer 每天在 UTC 白天 5 个时点触发本地任务
+# （UTC 07:30/10:30/13:30/16:30/19:30，OnCalendar 固定 UTC，
+# 不分区域时区）。RandomizedDelaySec 最多再延迟 30 分钟错开各台，
+# 最晚 20:00 UTC 启动，溢不进凌晨。不开 Persistent：错过的时点
+# 不补跑，免得半夜开机补触发；run_local_tasks 里还有窗口检查兜底。
+# 触发本身不产生网络请求，只有任务结束后的 sync_once 联系面板一次。
+install_units() {
+  command -v systemctl >/dev/null 2>&1 || { echo "没有 systemd，跳过定时器安装（可用 cron 调 run-local）。"; return 0; }
+  cat > /etc/systemd/system/idle-agent.service <<EOF
+[Unit]
+Description=Oracle idle agent local tasks
+[Service]
+Type=oneshot
+ExecStart=$INSTALL_DIR/idle-agent.sh run-local
+EOF
+  cat > /etc/systemd/system/idle-agent.timer <<EOF
+[Unit]
+Description=Run idle agent local tasks in UTC daytime only
+[Timer]
+OnCalendar=*-*-* 07:30:00 UTC
+OnCalendar=*-*-* 10:30:00 UTC
+OnCalendar=*-*-* 13:30:00 UTC
+OnCalendar=*-*-* 16:30:00 UTC
+OnCalendar=*-*-* 19:30:00 UTC
+RandomizedDelaySec=1800
+Persistent=false
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl daemon-reload 2>/dev/null || true
+  systemctl enable --now idle-agent.timer 2>/dev/null || true
+  echo "本地定时器已安装：每天 UTC 白天 5 个时点跑本地任务（UTC 07:30~19:30，带随机延迟，UTC 凌晨不运行），平时静默。"
+}
+
+# ---------- 自动升级（占位设计）----------
+# 正式版：从 GitHub 仓库拉新版 -> 校验 SHA256 -> 备份旧版 -> 替换 ->
+# 健康检查（bash -n + 手动同步一次）-> 失败自动回滚旧版。骨架只留入口。
+self_upgrade() {
+  echo "自动升级：骨架占位。正式版从 GitHub 同步、校验后升级、失败回滚。"
+  echo "当前版本：$VERSION"
+}
+
+# ---------- 一键卸载 ----------
+uninstall_all() {
+  echo "将删除小管家程序、配置、本地队列和定时器（不影响网站文件和你的数据）。"
+  printf '确认卸载？输入 yes 继续：'
+  read -r ans
+  [ "$ans" = "yes" ] || { echo "已取消"; return 0; }
+  systemctl disable --now idle-agent.timer 2>/dev/null || true
+  rm -f /etc/systemd/system/idle-agent.service /etc/systemd/system/idle-agent.timer
+  systemctl daemon-reload 2>/dev/null || true
+  rm -rf "$INSTALL_DIR"
+  echo "已卸载。"
+}
+
+install_self() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --panel) PANEL_URL="$2"; shift 2 ;;
+      --token) AGENT_TOKEN="$2"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  save_conf
+  # 两种装法都要落到同一个文件：本地文件运行时复制自己；
+  # curl 管道运行时 $0 是 bash、没有文件可复制，改从面板下载同一份脚本。
+  if [ "$0" != "bash" ] && [ -f "$0" ] && head -n 1 "$0" 2>/dev/null | grep -q 'bash'; then
+    cp "$0" "$INSTALL_DIR/idle-agent.sh"
+  else
+    curl -fsSL "$PANEL_URL/agent/idle-agent.sh" -o "$INSTALL_DIR/idle-agent.sh"
+  fi
+  chmod +x "$INSTALL_DIR/idle-agent.sh"
+  load_cache
+  install_units
+  echo "已安装小管家 $VERSION，面板：$PANEL_URL，令牌：$(mask_token)"
+  echo "现在注册同步一次，确认面板能看到这台机器；之后本地静默跑任务，任务结束才同步。"
+  sync_once install || true
+}
+
+show_status() {
+  load_conf; load_cache
+  echo "版本：$VERSION"
+  echo "面板：${PANEL_URL:-未配置}"
+  echo "令牌：$(mask_token)"
+  echo "架构：$(detect_arch)  CPU：$(detect_cpu) 核  内存：$(detect_ram_mb) MB"
+  echo "系统：$(detect_os_pretty)（内核 $(detect_kernel)）"
+  load_ip_cache
+  echo "公网 IP 国家：${CACHED_COUNTRY:-未识别到，面板按未确定处理}（上次检查 ${CACHED_CHECKED_AT:-未检查} 北京时间；普通同步不查 IP；换 IP 后点面板按钮或菜单更新 IP 记录）"
+  echo "状态：$([ "$PAUSED" = "1" ] && echo '已暂停（面板总开关）' || echo '本地任务运行中')"
+  echo "开关（上次同步的配置）：网站 $SITE_ENABLED / 开发 $DEV_ENABLED / 流量 $TRAFFIC_ENABLED"
+  echo "今天已同步 $(syncs_today)/$MAX_SYNCS_PER_DAY 次；本地待送结果 $( [ -s "$QUEUE" ] && wc -l < "$QUEUE" || echo 0 ) 条"
+  echo "北京时间：$(beijing_now)；UTC：$(utc_now)"
+  echo "任务窗口：固定 UTC 白天 07:30~20:00 启动（北京时间 15:30~次日 04:00），UTC 凌晨 00:00~07:00 不运行"
+  echo "流量账期 UTC 月：$(utc_month_key)（北京时间每月 1 日 08:00 重置）"
+}
+
+menu() {
+  while true; do
+    echo
+    echo "==== Oracle实例闲置管家 小管家 $VERSION ===="
+    show_status
+    echo "1) 立即同步一次（送结果、取配置）"
+    echo "2) 现在跑一次本地任务"
+    echo "3) 我换了IP，更新IP记录"
+    echo "4) 检查自动升级"
+    echo "5) 一键卸载"
+    echo "0) 退出"
+    printf '请选择：'
+    read -r choice
+    case "$choice" in
+      1) sync_once manual ;;
+      2) run_local_tasks manual ;;
+      3) sync_once manual recheck ;;
+      4) self_upgrade ;;
+      5) uninstall_all; break ;;
+      0) break ;;
+      *) echo "无效选择" ;;
+    esac
+  done
+}
+
+case "${1:-menu}" in
+  --panel|--token) install_self "$@" ;;
+  sync) load_conf; sync_once manual ;;
+  recheck-country) load_conf; sync_once manual recheck ;;
+  run-local) run_local_tasks ;;
+  status) show_status ;;
+  upgrade) self_upgrade ;;
+  uninstall) uninstall_all ;;
+  menu) menu ;;
+  *) echo "用法：$0 [menu|sync|recheck-country|run-local|status|upgrade|uninstall]"; exit 1 ;;
+esac

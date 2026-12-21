@@ -1,0 +1,1192 @@
+// 骨架测试：Node 直接跑，D1 用 node:sqlite 真库模拟（同一份 schema）。
+// 运行：node tests/run-tests.mjs
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import assert from 'node:assert';
+import {
+  speedProfile, clampSpeedCap, monthlyTargetGB, dailyPlanGB,
+  trafficProgress, clampDailyCap, syncAllowed, MAX_SYNCS_PER_MACHINE_PER_DAY,
+  beijingString, utcMonthKey, nextMonthResetUtc, SITE_TEMPLATES,
+  TASK_WINDOW_UTC, UTC_HOUR_WEIGHTS, isAllowedTaskStartUtc,
+  maxTaskMinutesFrom, dailyTaskScheduleUtc, taskWindowLabel,
+  TIMEZONES, validateTimezone, normalizeTimezone, timezoneLabel,
+  dailyTaskSchedule, isAllowedTaskStart, tzOffsetMinutes, zonedParts,
+  timerCalendarLines, windowBeijingLabel,
+  DEFAULT_APP_NAME, validateAppName,
+  QUOTA_CAPS, ACCOUNT_FREE_QUOTA, effectiveMachineCount, clampManualCount,
+  estimateDailyUsage, paceTierForUsage, calibrationStale, applyCalibration,
+  sanitizeOsText, aliveInfo, aliveBaseDateForDays,
+  normalizeCountryMode, parseCountryInput, resolveCountry,
+  parseProjectTags, recommendProjects, COUNTRY_PROFILES, detectedCountryUpdate, countryRecheckOutcome,
+} from '../src/logic.js';
+import worker from '../src/worker.js';
+import { panelHtml } from '../src/ui.js';
+
+let passed = 0, failed = 0;
+async function test(name, fn) {
+  try { await fn(); passed++; console.log('  ok -', name); }
+  catch (e) { failed++; console.log('  FAIL -', name, '-', e.message); }
+}
+
+// ---- D1 适配层（prepare/bind/first/all/run 与 D1 同形）----
+function makeEnv() {
+  const db = new DatabaseSync(':memory:');
+  for (const f of ['0001_schema.sql', '0002_quota.sql', '0003_event_sync.sql', '0004_timezone.sql', '0005_timezone_groups.sql', '0006_timezone_utc_only.sql', '0007_os_alive.sql', '0008_country_match.sql', '0009_ip_country_recheck.sql', '0010_country_recheck_button.sql']) {
+    db.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8'));
+  }
+  const DB = {
+    prepare(sql) {
+      return {
+        _args: [],
+        bind(...args) { this._args = args; return this; },
+        async first() { return db.prepare(sql).get(...this._args) ?? null; },
+        async all() { return { results: db.prepare(sql).all(...this._args) }; },
+        async run() { db.prepare(sql).run(...this._args); return { success: true }; },
+      };
+    },
+  };
+  return { DB, PANEL_PASSWORD: 'test-password', DAILY_REQUEST_CAP: '5000' };
+}
+const call = (env, path, opt = {}) =>
+  worker.fetch(new Request('https://panel.example.com' + path, opt), env);
+const post = (body, headers = {}) => ({
+  method: 'POST', headers: { 'content-type': 'application/json', ...headers },
+  body: JSON.stringify(body),
+});
+
+console.log('网速档案矩阵（免费/升级 x ARM/AMD）');
+await test('免费号 AMD 上限 50M', () => assert.equal(speedProfile('free', 'AMD').capMbps, 50));
+await test('免费号 ARM 上限 50M', () => assert.equal(speedProfile('free', 'ARM').capMbps, 50));
+await test('升级号 AMD 上限 50M', () => assert.equal(speedProfile('upgraded', 'AMD').capMbps, 50));
+await test('只有升级号 ARM 不按 50M 设计', () => assert.equal(speedProfile('upgraded', 'ARM').capMbps, null));
+await test('50M 机器任务限速 15~40M', () => {
+  const p = speedProfile('free', 'ARM');
+  assert.equal(p.taskMinMbps, 15); assert.equal(p.taskMaxMbps, 40);
+});
+await test('手动速度上限不能突破档案上限', () => {
+  assert.equal(clampSpeedCap('free', 'ARM', 200), 50);
+  assert.equal(clampSpeedCap('free', 'ARM', 30), 30);
+  assert.equal(clampSpeedCap('upgraded', 'ARM', 300), 300);
+});
+
+console.log('流量目标（每台每月 500~1000GB）');
+await test('月目标落在 500~1000 区间', () => {
+  for (const id of ['a', 'b', 'c', 'machine-1', 'machine-2']) {
+    const t = monthlyTargetGB(id, '2026-12');
+    assert.ok(t >= 500 && t <= 1000, `${id} -> ${t}`);
+  }
+});
+await test('同台同月目标确定不变，跨月会变', () => {
+  assert.equal(monthlyTargetGB('a', '2026-12'), monthlyTargetGB('a', '2026-12'));
+  const months = ['2026-10', '2026-11', '2026-12', '2027-01'].map((m) => monthlyTargetGB('a', m));
+  assert.ok(new Set(months).size > 1);
+});
+await test('每日计划不平均且总和约等于月目标', () => {
+  const plan = dailyPlanGB('a', 2026, 12);
+  assert.equal(plan.length, 31);
+  assert.ok(new Set(plan).size > 10, '每天应各不相同');
+  const sum = plan.reduce((x, y) => x + y, 0);
+  assert.ok(Math.abs(sum - monthlyTargetGB('a', '2026-12')) < 5, `sum=${sum}`);
+});
+await test('进度计算与状态', () => {
+  const now = new Date('2026-12-16T04:00:00Z'); // 北京时间 12-16 12:00
+  const p = trafficProgress({ machineId: 'a', monthOutGB: 0, now });
+  assert.equal(p.usedGB, 0); assert.equal(p.remainGB, p.targetGB);
+  const done = trafficProgress({ machineId: 'a', monthOutGB: 2000, now });
+  assert.equal(done.percent, 100); assert.match(done.status, /上限/);
+});
+
+await test('流量账期按 UTC 自然月：北京 1 日 07:59 还是上月，08:00 新月', () => {
+  const before = new Date('2026-11-30T23:59:00Z'); // 北京时间 12-01 07:59
+  const after = new Date('2026-12-01T00:00:00Z');  // 北京时间 12-01 08:00
+  assert.equal(utcMonthKey(before), '2026-11');
+  assert.equal(utcMonthKey(after), '2026-12');
+  assert.equal(trafficProgress({ machineId: 'a', monthOutGB: 0, now: before }).utcMonth, '2026-11');
+  assert.equal(trafficProgress({ machineId: 'a', monthOutGB: 0, now: after }).utcMonth, '2026-12');
+  assert.equal(trafficProgress({ machineId: 'a', monthOutGB: 0, now: before }).targetGB,
+    monthlyTargetGB('a', '2026-11'));
+  // 下次重置：UTC 2027-01-01 00:00 = 北京时间 2027-01-01 08:00
+  const r = nextMonthResetUtc(after);
+  assert.equal(r.resetUtcIso, '2027-01-01T00:00:00.000Z');
+  assert.equal(r.resetBeijing, '2027-01-01 08:00:00');
+});
+
+console.log('任务节奏：UTC 白天，凌晨不运行');
+await test('启动窗口 UTC 07:00~22:00，凌晨 00:00~07:00 禁止启动', () => {
+  for (const h of [0, 1, 3, 5, 6]) {
+    assert.equal(isAllowedTaskStartUtc(new Date(Date.UTC(2026, 11, 21, h, 30))), false, `UTC ${h} 点`);
+  }
+  for (const h of [7, 9, 12, 17, 19, 21]) {
+    assert.equal(isAllowedTaskStartUtc(new Date(Date.UTC(2026, 11, 21, h, 30))), true, `UTC ${h} 点`);
+  }
+  assert.equal(isAllowedTaskStartUtc(new Date(Date.UTC(2026, 11, 21, 22, 0))), false);
+  // 小时权重：凌晨和 22 点后为 0，白天为正
+  assert.equal(UTC_HOUR_WEIGHTS.length, 24);
+  for (let h = 0; h < 7; h++) assert.equal(UTC_HOUR_WEIGHTS[h], 0, `权重 ${h} 点`);
+  assert.equal(UTC_HOUR_WEIGHTS[22], 0); assert.equal(UTC_HOUR_WEIGHTS[23], 0);
+  assert.ok(UTC_HOUR_WEIGHTS[12] > UTC_HOUR_WEIGHTS[7]);
+});
+await test('多机器多天：启动时刻永不落在 UTC 00~07，延迟溢不进凌晨', () => {
+  for (let i = 0; i < 40; i++) {
+    for (let d = 1; d <= 31; d++) {
+      const sched = dailyTaskScheduleUtc(`machine-${i}`, 2026, 12, d);
+      assert.equal(sched.length, TASK_WINDOW_UTC.slots.length);
+      for (const t of sched) {
+        const hour = Number(t.startUtc.slice(0, 2));
+        assert.ok(hour >= 7 && hour < 22, `machine-${i} 12-${d} 启动 ${t.startUtc} UTC`);
+        assert.ok(t.jitterMin >= 0 && t.jitterMin <= 30);
+        assert.ok(t.maxMinutes > 0 && t.maxMinutes <= TASK_WINDOW_UTC.maxTaskMinutes);
+        // 启动 + 最长时长不越过 22:30 UTC 硬截止
+        const startMin = hour * 60 + Number(t.startUtc.slice(3, 5));
+        assert.ok(startMin + t.maxMinutes <= 22 * 60 + 30, `结束越界 ${t.startUtc}+${t.maxMinutes}`);
+      }
+    }
+  }
+  // 同台同天确定不变，不同台时刻不同
+  assert.deepEqual(dailyTaskScheduleUtc('a', 2026, 12, 21), dailyTaskScheduleUtc('a', 2026, 12, 21));
+  const starts = new Set(['a', 'b', 'c', 'd', 'e'].map(
+    (id) => dailyTaskScheduleUtc(id, 2026, 12, 21).map((t) => t.startUtc).join(',')));
+  assert.ok(starts.size > 1);
+  // 北京时间换算：UTC 07:30 起的时点对应北京时间 15:30 起
+  const first = dailyTaskScheduleUtc('a', 2026, 12, 21)[0];
+  assert.equal(first.slotUtc, '07:30');
+  assert.ok(first.startBeijing >= '15:30' && first.startBeijing <= '16:00', first.startBeijing);
+});
+await test('长任务上限：单次 150 分钟且 22:30 UTC 硬截止', () => {
+  assert.equal(maxTaskMinutesFrom(new Date(Date.UTC(2026, 11, 21, 10, 0))), 150);
+  assert.equal(maxTaskMinutesFrom(new Date(Date.UTC(2026, 11, 21, 20, 0))), 150); // 20:00+150=22:30
+  assert.equal(maxTaskMinutesFrom(new Date(Date.UTC(2026, 11, 21, 21, 0))), 90); // 只剩到截止
+  assert.equal(maxTaskMinutesFrom(new Date(Date.UTC(2026, 11, 21, 3, 0))), 0); // 凌晨不许开始
+  assert.match(taskWindowLabel(), /UTC 凌晨 00:00~07:00 不运行/);
+  assert.match(taskWindowLabel(), /北京时间 15:30~次日 04:00/);
+});
+await test('小管家定时器只有 UTC 白天时点，不补跑、UTC 凌晨有拦截', () => {
+  const agent = readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8');
+  const slots = [...agent.matchAll(/OnCalendar=\S+ (\d{2}):(\d{2}):00 (\S+)/g)];
+  assert.equal(slots.length, 5);
+  for (const [, hh, mm, tz] of slots) {
+    assert.equal(tz, 'UTC'); // 固定 UTC，不做时区选择
+    const startMin = Number(hh) * 60 + Number(mm);
+    assert.ok(startMin >= 7 * 60 && startMin + 30 <= 20 * 60, `时点 ${hh}:${mm}`);
+  }
+  assert.ok(agent.includes('RandomizedDelaySec=1800'));
+  assert.ok(agent.includes('Persistent=false')); // 错过不补跑，免得半夜补触发
+  assert.ok(agent.includes('in_task_window')); // 开始前窗口检查兜底
+  assert.ok(agent.includes('past_cutoff')); // 22:30 UTC 硬截止检查
+  assert.ok(agent.includes('TZ=UTC')); // 窗口检查固定 UTC
+  assert.ok(!agent.includes('Asia/Tokyo') && !agent.includes('America/Los_Angeles')
+    && !agent.includes('America/New_York')); // 不再有区域时区
+  assert.ok(!agent.includes('valid_timezone') && !agent.includes('$TIMEZONE')); // 无时区选择逻辑
+});
+
+console.log('CF 额度硬上限');
+await test('每日请求上限被钳制，绝不吃光共享额度', () => {
+  assert.equal(clampDailyCap('999999'), 5000); // 硬顶 5000，改配置也不能突破
+  assert.equal(clampDailyCap(''), 5000);
+  assert.equal(clampDailyCap('5000'), 5000);
+  assert.equal(clampDailyCap('10'), 100);
+});
+await test('小管家同步每台每天最多 12 次', () => {
+  assert.equal(MAX_SYNCS_PER_MACHINE_PER_DAY, 12);
+  assert.equal(syncAllowed(0), true);
+  assert.equal(syncAllowed(11), true);
+  assert.equal(syncAllowed(12), false);
+});
+await test('本面板硬上限给其他项目留足余量', () => {
+  // vps-panel-cf 硬上限 7万/350万/8万 + 本面板 5000/25万/8000，
+  // 合计仍低于全账号免费额度 10万/500万/10万。
+  assert.ok(70000 + QUOTA_CAPS.requests < ACCOUNT_FREE_QUOTA.requests);
+  assert.ok(3500000 + QUOTA_CAPS.reads < ACCOUNT_FREE_QUOTA.reads);
+  assert.ok(80000 + QUOTA_CAPS.writes < ACCOUNT_FREE_QUOTA.writes);
+});
+await test('额度矩阵：3/10/12/20/30 台 x 三种密度都在硬上限内', () => {
+  for (const n of [3, 10, 12, 20, 30]) {
+    for (const d of ['fine', 'balanced', 'saver']) {
+      const e = estimateDailyUsage({ effectiveCount: n, density: d });
+      assert.ok(e.estimate.requests <= QUOTA_CAPS.requests, `${n}台 ${d} 请求 ${e.estimate.requests}`);
+      assert.ok(e.estimate.reads <= QUOTA_CAPS.reads, `${n}台 ${d} 读 ${e.estimate.reads}`);
+      assert.ok(e.estimate.writes <= QUOTA_CAPS.writes, `${n}台 ${d} 写 ${e.estimate.writes}`);
+      assert.ok(e.estimate.requests <= e.budget.requests, `${n}台 ${d} 超密度预算`);
+    }
+  }
+});
+await test('事件驱动估算：每天几百次请求，算式对得上', () => {
+  for (const n of [3, 10, 30]) {
+    for (const d of ['fine', 'balanced', 'saver']) {
+      const e = estimateDailyUsage({ effectiveCount: n, density: d });
+      assert.ok(e.estimate.requests < 1000, `${n}台 ${d} 请求 ${e.estimate.requests} 应为几百`);
+      const b = e.breakdown;
+      assert.equal(b.syncs + b.panelOpens + b.refreshes + b.misc, e.estimate.requests);
+      assert.ok(e.syncsPerMachinePerDay <= MAX_SYNCS_PER_MACHINE_PER_DAY);
+    }
+  }
+  const fine = estimateDailyUsage({ effectiveCount: 3, density: 'fine' });
+  const saver = estimateDailyUsage({ effectiveCount: 3, density: 'saver' });
+  assert.equal(fine.syncDetail, 'full');
+  assert.equal(saver.syncDetail, 'minimal');
+  assert.equal(saver.panelRefreshSec, 0); // 省额度打开面板不自动刷新
+  assert.ok(saver.estimate.requests < fine.estimate.requests);
+});
+await test('手动台数低于实际被钳制到实际，滑杆钳制 1~30', () => {
+  assert.equal(effectiveMachineCount({ countMode: 'manual', manualCount: 2, actualCount: 12 }), 12);
+  assert.equal(effectiveMachineCount({ countMode: 'manual', manualCount: 20, actualCount: 3 }), 20);
+  assert.equal(effectiveMachineCount({ countMode: 'auto', manualCount: 30, actualCount: 3 }), 3);
+  assert.equal(clampManualCount(0), 1);
+  assert.equal(clampManualCount(99), 30);
+});
+await test('实时用量节奏定档：跑得快自动降档', () => {
+  // 上午 10 点（已过 10/24）就用掉一半请求上限 -> 推算超上限，降档。
+  assert.equal(paceTierForUsage({ used: { requests: 100, reads: 1000, writes: 100 }, elapsedFraction: 0.5 }), 0);
+  assert.ok(paceTierForUsage({ used: { requests: 2500, reads: 0, writes: 0 }, elapsedFraction: 10 / 24 }) >= 1);
+  assert.equal(paceTierForUsage({ used: { requests: 4500, reads: 0, writes: 0 }, elapsedFraction: 0.5 }), 3);
+});
+await test('节奏档位越高同步越省（兜底降详细程度/推迟非紧急）', () => {
+  const t0 = estimateDailyUsage({ effectiveCount: 30, density: 'fine', paceTier: 0 });
+  const t3 = estimateDailyUsage({ effectiveCount: 30, density: 'fine', paceTier: 3 });
+  assert.ok(t3.syncsPerMachinePerDay < t0.syncsPerMachinePerDay);
+  assert.equal(t3.syncDetail, 'minimal');
+  assert.equal(t3.deferNonUrgent, true);
+  assert.ok(t3.estimate.requests < t0.estimate.requests);
+  assert.ok(t3.estimate.requests <= QUOTA_CAPS.requests);
+});
+await test('校准时机：打开面板时距上次检查超 6 小时才查', () => {
+  const now = new Date('2026-12-21T12:00:00Z');
+  assert.equal(calibrationStale(now, ''), true); // 从没查过
+  assert.equal(calibrationStale(now, '2026-12-21T11:00:00Z'), false); // 1 小时前
+  assert.equal(calibrationStale(now, '2026-12-21T06:00:00Z'), false); // 正好 6 小时
+  assert.equal(calibrationStale(now, '2026-12-21T05:59:00Z'), true); // 超 6 小时
+});
+await test('校准失败保持原档位，成功按全账号用量定档', () => {
+  assert.deepEqual(applyCalibration(2, { ok: false, error: 'x' }).tier, 2);
+  assert.equal(applyCalibration(2, null).applied, false);
+  const noon = new Date('2026-12-21T04:00:00Z'); // 北京时间 12:00
+  const hot = applyCalibration(0, { ok: true, accountUsage: { requests: 90000, reads: 0, writes: 0 } }, noon);
+  assert.ok(hot.applied && hot.tier >= 2);
+  const calm = applyCalibration(0, { ok: true, accountUsage: { requests: 1000, reads: 10000, writes: 100 } }, noon);
+  assert.equal(calm.tier, 0);
+});
+
+console.log('北京时间与模板');
+await test('北京时间显式 UTC+8', () => {
+  assert.equal(beijingString(new Date('2026-12-21T00:00:00Z')), '2026-12-21 08:00:00');
+});
+await test('网站模板 15 套', () => assert.equal(SITE_TEMPLATES.length, 15));
+
+console.log('面板接口（真 sqlite 跑完整流程）');
+const env = makeEnv();
+let cookie = '', machineA = '', machineB = '', tokenA = '';
+await test('未登录不能看机器列表', async () => {
+  const r = await call(env, '/api/machines');
+  assert.equal(r.status, 401);
+});
+await test('密码错误登录失败', async () => {
+  const r = await call(env, '/api/login', post({ password: 'wrong' }));
+  assert.equal(r.status, 401);
+});
+await test('正确密码登录成功', async () => {
+  const r = await call(env, '/api/login', post({ password: 'test-password' }));
+  assert.equal(r.status, 200);
+  cookie = (r.headers.get('set-cookie') || '').split(';')[0];
+  assert.ok(cookie.startsWith('session='));
+});
+await test('添加机器必须先选账号类型', async () => {
+  const r = await call(env, '/api/machines', post({ name: 'x' }, { cookie }));
+  assert.equal(r.status, 400);
+});
+await test('添加两台机器并拿到安装命令', async () => {
+  const r1 = await call(env, '/api/machines', post({ name: '闲置机A', account_type: 'free' }, { cookie }));
+  assert.equal(r1.status, 201);
+  const j1 = await r1.json(); machineA = j1.id;
+  tokenA = j1.install_command.match(/--token (\S+)/)[1];
+  assert.ok(j1.install_command.startsWith('curl -fsSL https://panel.example.com/agent/idle-agent.sh | bash -s -- --panel https://panel.example.com --token '));
+  const r2 = await call(env, '/api/machines', post({ name: '闲置机B', account_type: 'upgraded' }, { cookie }));
+  machineB = (await r2.json()).id;
+});
+await test('面板自己下发小管家脚本且与 agent 文件一致', async () => {
+  const { readFileSync } = await import('node:fs');
+  const r = await call(env, '/agent/idle-agent.sh');
+  assert.equal(r.status, 200);
+  const body = await r.text();
+  assert.equal(body, readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8'));
+  assert.ok(body.includes('curl -fsSL "$PANEL_URL/agent/idle-agent.sh"'));
+});
+await test('安装命令用当前面板地址，不写死示例域名', async () => {
+  const env2 = makeEnv();
+  const login = await worker.fetch(new Request('https://idle.example.org/api/login',
+    post({ password: 'test-password' })), env2);
+  const cookie2 = login.headers.get('set-cookie').split(';')[0];
+  const r = await worker.fetch(new Request('https://idle.example.org/api/machines',
+    post({ name: '闲置机C', account_type: 'free' }, { cookie: cookie2 })), env2);
+  const j = await r.json();
+  assert.ok(j.install_command.includes('https://idle.example.org/agent/idle-agent.sh'));
+  assert.ok(!j.install_command.includes('panel.example.com'));
+});
+await test('开关拨动自动保存且往返一致', async () => {
+  const patch = (id, body) => call(env, `/api/machines/${id}/settings`,
+    { method: 'PATCH', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body) });
+  let r = await patch(machineA, { traffic_enabled: 1 });
+  assert.equal((await r.json()).machine.traffic_enabled, 1);
+  r = await patch(machineA, { traffic_enabled: 0 });
+  assert.equal((await r.json()).machine.traffic_enabled, 0);
+  r = await patch(machineA, { traffic_enabled: 1, dev_enabled: 0 });
+  const m = (await r.json()).machine;
+  assert.equal(m.traffic_enabled, 1); assert.equal(m.dev_enabled, 0);
+});
+await test('一台机器的开关不影响另一台', async () => {
+  const r = await call(env, '/api/machines', { headers: { cookie } });
+  const { machines } = await r.json();
+  const a = machines.find((m) => m.id === machineA);
+  const b = machines.find((m) => m.id === machineB);
+  assert.equal(a.traffic_enabled, 1);
+  assert.equal(b.traffic_enabled, 0); // B 从没拨过，保持默认关
+  assert.equal(b.dev_enabled, 1);
+  assert.ok(a.progress.targetGB >= 500 && a.progress.targetGB <= 1000);
+});
+const syncA = (body = {}) => call(env, '/api/agent/sync',
+  post({ event: 'task_end', arch: 'aarch64', ...body }, { authorization: `Bearer ${tokenA}` }));
+await test('小管家令牌错误被拒，安装同步识别架构并取回配置', async () => {
+  let r = await call(env, '/api/agent/sync', post({ event: 'install' }, { authorization: 'Bearer bad-token' }));
+  assert.equal(r.status, 401);
+  r = await syncA({ event: 'install', cpu_cores: 2, ram_mb: 12288, month_out_gb: 120 });
+  assert.equal(r.status, 200);
+  const j = await r.json();
+  assert.equal(j.paused, false);
+  assert.equal(j.config.speed.capMbps, 50); // 免费号 ARM 仍是 50M
+  assert.equal(j.config.max_syncs_per_day, 12);
+  const list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
+  const a = list.machines.find((m) => m.id === machineA);
+  assert.equal(a.arch, 'ARM'); assert.equal(a.month_out_gb, 120);
+  assert.ok(a.last_sync_at);
+  assert.match(a.data_as_of, /数据截至上次任务同步/);
+});
+await test('配置待下发：改开关/布置网站先排队，下次同步送达并清除', async () => {
+  // 改开关 -> 待下发
+  let r = await call(env, `/api/machines/${machineA}/settings`,
+    { method: 'PATCH', headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ traffic_enabled: 0 }) });
+  assert.equal((await r.json()).pending_sync, true);
+  // 一键布置网站 -> 命令排队
+  r = await call(env, `/api/machines/${machineA}/site/deploy`,
+    post({ template: '技术笔记', title: 'Notes' }, { cookie }));
+  assert.equal(r.status, 200);
+  let list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
+  let a = list.machines.find((m) => m.id === machineA);
+  assert.equal(a.config_pending, true);
+  assert.equal(a.pending_count, 1);
+  // 任务结束同步：取回新配置 + 排队命令，待下发清除
+  r = await syncA();
+  const j = await r.json();
+  assert.equal(j.config.traffic_enabled, false);
+  assert.equal(j.commands.length, 1);
+  assert.equal(j.commands[0].type, 'site_deploy');
+  list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
+  a = list.machines.find((m) => m.id === machineA);
+  assert.equal(a.config_pending, false);
+  assert.equal(a.pending_count, 0);
+  // 下一次同步把命令执行结果送回来
+  r = await syncA({ task_results: [{ id: j.commands[0].id, ok: true, result: 'done' }] });
+  assert.equal(r.status, 200);
+});
+await test('项目池添加与分配', async () => {
+  let r = await call(env, '/api/projects',
+    post({ name: '示例项目', repo_url: 'https://github.com/example/project', stack: 'Python' }, { cookie }));
+  assert.equal(r.status, 201);
+  const pid = (await r.json()).id;
+  r = await call(env, `/api/machines/${machineA}/dev/assign`, post({ project_id: pid }, { cookie }));
+  assert.equal(r.status, 200);
+});
+await test('网站语言风格设置位为待定', async () => {
+  const r = await call(env, '/api/settings', { headers: { cookie } });
+  assert.equal((await r.json()).settings.site_language_style, 'pending');
+});
+await test('软件默认名称为 Oracle实例闲置管家', async () => {
+  assert.equal(DEFAULT_APP_NAME, 'Oracle实例闲置管家');
+  const r = await call(env, '/api/settings', { headers: { cookie } });
+  assert.equal((await r.json()).settings.app_name, 'Oracle实例闲置管家');
+  const list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
+  assert.equal(list.app_name, 'Oracle实例闲置管家');
+});
+await test('改名保存后往返一致（设置与机器列表都返回新名）', async () => {
+  const patch = (body) => call(env, '/api/settings',
+    { method: 'PATCH', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body) });
+  let r = await patch({ app_name: '  我的闲置管家  ' });
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).settings.app_name, '我的闲置管家');
+  r = await call(env, '/api/settings', { headers: { cookie } });
+  assert.equal((await r.json()).settings.app_name, '我的闲置管家');
+  const list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
+  assert.equal(list.app_name, '我的闲置管家');
+});
+await test('空名称和超长名称被拒且不覆盖已保存名称', async () => {
+  const patch = (body) => call(env, '/api/settings',
+    { method: 'PATCH', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body) });
+  for (const bad of ['', '   ', 'x'.repeat(41)]) {
+    const r = await patch({ app_name: bad });
+    assert.equal(r.status, 400);
+  }
+  assert.equal(validateAppName(''), null);
+  assert.equal(validateAppName('x'.repeat(41)), null);
+  const r = await call(env, '/api/settings', { headers: { cookie } });
+  assert.equal((await r.json()).settings.app_name, '我的闲置管家');
+});
+
+console.log('额度与数据密度接口');
+await test('额度状态：实际/有效台数、同步估算、自计量', async () => {
+  const r = await call(env, '/api/quota', { headers: { cookie } });
+  assert.equal(r.status, 200);
+  const q = (await r.json()).quota;
+  assert.equal(q.actual_count, 2);
+  assert.equal(q.count_mode, 'auto');
+  assert.equal(q.effective_count, 2);
+  assert.equal(q.density, 'balanced');
+  assert.equal(q.monitor_on, true);
+  assert.ok(q.syncs_per_machine_per_day <= 12);
+  assert.ok(q.estimate.requests < 1000);
+  assert.ok(q.estimate.requests <= q.caps.requests);
+  assert.ok(q.today_usage.requests > 0); // 自计量在记
+});
+await test('滑杆台数保存往返，手动低于实际被钳制', async () => {
+  const patch = (body) => call(env, '/api/settings',
+    { method: 'PATCH', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body) });
+  let r = await patch({ quota_count_mode: 'manual', quota_manual_count: 1 });
+  let q = (await r.json()).quota;
+  assert.equal(q.count_mode, 'manual');
+  assert.equal(q.manual_count, 1);
+  assert.equal(q.effective_count, 2); // 实际 2 台，选 1 台也按 2 台算
+  r = await patch({ quota_manual_count: 99 });
+  q = (await r.json()).quota;
+  assert.equal(q.manual_count, 30);
+  assert.equal(q.effective_count, 30);
+  assert.ok(q.estimate.requests <= q.caps.requests);
+  r = await call(env, '/api/quota', { headers: { cookie } });
+  assert.equal((await r.json()).quota.manual_count, 30); // 往返一致
+  await patch({ quota_count_mode: 'auto' });
+});
+await test('密度切换保存且同步详细程度随之变化', async () => {
+  const patch = (body) => call(env, '/api/settings',
+    { method: 'PATCH', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body) });
+  let q = (await (await patch({ quota_density: 'saver' })).json()).quota;
+  assert.equal(q.sync_detail, 'minimal');
+  assert.equal(q.panel_refresh_sec, 0);
+  q = (await (await patch({ quota_density: 'fine' })).json()).quota;
+  assert.equal(q.density, 'fine');
+  assert.equal(q.sync_detail, 'full');
+  assert.ok(q.syncs_per_machine_per_day > 3);
+  await patch({ quota_density: 'balanced' });
+});
+await test('任务总开关暂停：下次同步送达，暂停期间不派发命令', async () => {
+  const patch = (body) => call(env, '/api/settings',
+    { method: 'PATCH', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body) });
+  // 先排一个命令，再暂停
+  await call(env, `/api/machines/${machineA}/site/deploy`,
+    post({ template: '极简博客', title: 'T' }, { cookie }));
+  let q = (await (await patch({ monitor_master: 0 })).json()).quota;
+  assert.equal(q.monitor_on, false);
+  // 全部机器标待下发（暂停要等各自下次同步才生效）
+  let list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
+  assert.ok(list.machines.every((m) => m.config_pending));
+  let j = await (await syncA()).json();
+  assert.equal(j.paused, true);
+  assert.equal(j.commands.length, 0); // 命令留着不派发
+  q = (await (await patch({ monitor_master: 1 })).json()).quota;
+  assert.equal(q.monitor_on, true);
+  j = await (await syncA()).json();
+  assert.equal(j.paused, false);
+  assert.ok(j.commands.some((t) => t.type === 'site_deploy')); // 恢复后下次同步送达
+});
+await test('同步每日上限：每台每天 12 次，第 13 次被拒', async () => {
+  const env2 = makeEnv();
+  let r = await call(env2, '/api/login', post({ password: 'test-password' }));
+  const c2 = r.headers.get('set-cookie').split(';')[0];
+  r = await call(env2, '/api/machines', post({ name: '上限机', account_type: 'free' }, { cookie: c2 }));
+  const tok = (await r.json()).install_command.match(/--token (\S+)/)[1];
+  for (let i = 0; i < 12; i++) {
+    r = await call(env2, '/api/agent/sync',
+      post({ event: 'task_end' }, { authorization: `Bearer ${tok}` }));
+    assert.equal(r.status, 200, `第 ${i + 1} 次同步`);
+  }
+  r = await call(env2, '/api/agent/sync',
+    post({ event: 'manual' }, { authorization: `Bearer ${tok}` }));
+  assert.equal(r.status, 429);
+});
+await test('没有 Cron：wrangler 无触发器，Worker 无 scheduled，小管家无定时请求', () => {
+  const toml = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8');
+  assert.ok(!toml.includes('[triggers]') && !toml.includes('crons'));
+  assert.equal(worker.scheduled, undefined);
+  const agent = readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8');
+  assert.ok(!agent.includes('sleep'), '小管家不能有常驻等待循环');
+  assert.ok(!agent.includes('run_loop') && !agent.includes('/api/agent/tasks'));
+  assert.ok(agent.includes('idle-agent.timer')); // 本地 systemd 定时器跑任务
+  assert.ok(agent.includes('TZ=UTC')); // UTC 月账期显式计算
+  assert.ok(agent.includes('Asia/Shanghai'));
+});
+await test('校准只在打开面板且超 6 小时才查，无令牌不外呼', async () => {
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async (url) => {
+    calls++;
+    if (String(url).includes('/accounts')) {
+      return { ok: true, json: async () => ({ result: [{ id: 'acct1' }] }) };
+    }
+    return { ok: true, json: async () => ({ data: { viewer: { accounts: [{
+      workersInvocationsAdaptive: [{ sum: { requests: 1000 } }],
+      d1AnalyticsAdaptiveGroups: [{ sum: { rowsRead: 10000, rowsWritten: 100 } }],
+    }] } } }) };
+  };
+  try {
+    // 无令牌：打开面板不外呼
+    const envNoTok = makeEnv();
+    let r = await call(envNoTok, '/api/login', post({ password: 'test-password' }));
+    const cNo = r.headers.get('set-cookie').split(';')[0];
+    await call(envNoTok, '/api/machines', { headers: { cookie: cNo } });
+    assert.equal(calls, 0);
+    // 有令牌且从没查过：打开面板查一次；紧接着再打开不重复查
+    const envTok = makeEnv(); envTok.CF_ANALYTICS_TOKEN = 'test-token';
+    r = await call(envTok, '/api/login', post({ password: 'test-password' }));
+    const cTok = r.headers.get('set-cookie').split(';')[0];
+    await call(envTok, '/api/machines', { headers: { cookie: cTok } });
+    assert.ok(calls >= 1);
+    const afterFirst = calls;
+    await call(envTok, '/api/machines', { headers: { cookie: cTok } });
+    assert.equal(calls, afterFirst);
+    r = await call(envTok, '/api/quota', { headers: { cookie: cTok } });
+    const q = (await r.json()).quota;
+    assert.equal(q.calibration.token_configured, true);
+    assert.ok(q.calibration.last_check);
+  } finally { globalThis.fetch = realFetch; }
+});
+
+console.log('时间固定 UTC（不做时区分组/选择）');
+await test('任何 timezone 值都归一化为 UTC，标签恒为 UTC', () => {
+  assert.deepEqual(TIMEZONES.map((t) => t.id), ['UTC']);
+  for (const v of ['UTC', 'Asia/Tokyo', 'Asia/Seoul', 'Asia/Singapore',
+    'America/Los_Angeles', 'America/Phoenix', 'America/New_York',
+    'Europe/London', 'Asia/Shanghai', 'UTC; rm -rf /', '', null, 8, undefined]) {
+    assert.equal(validateTimezone(v), 'UTC', String(v));
+    assert.equal(normalizeTimezone(v), 'UTC', String(v));
+    assert.equal(timezoneLabel(v), 'UTC', String(v));
+    assert.equal(tzOffsetMinutes(new Date(), v), 0, String(v));
+  }
+});
+await test('迁移 0006：已存任何旧时区值全部归一化为 UTC', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec("CREATE TABLE machines(id TEXT, timezone TEXT)");
+  const ins = db.prepare('INSERT INTO machines VALUES(?,?)');
+  ins.run('a', 'Asia/Seoul'); ins.run('b', 'Asia/Singapore');
+  ins.run('c', 'America/Phoenix'); ins.run('d', 'UTC');
+  ins.run('e', 'America/New_York'); ins.run('f', 'Asia/Tokyo');
+  ins.run('g', 'America/Los_Angeles');
+  db.exec(readFileSync(new URL('../migrations/0006_timezone_utc_only.sql', import.meta.url), 'utf8'));
+  const rows = db.prepare('SELECT timezone FROM machines').all().map((r) => r.timezone);
+  assert.ok(rows.every((tz) => tz === 'UTC'), rows.join(','));
+});
+await test('任务节奏 UTC-only：传任何时区也只按 UTC 白天，凌晨不启动', () => {
+  const dates = [[2026,1,15],[2026,3,8],[2026,7,15],[2026,11,1],[2026,12,21]];
+  for (const tz of ['UTC', 'Asia/Tokyo', 'America/Los_Angeles', 'America/New_York', 'bad/tz']) {
+    for (const [y, mo, d] of dates) {
+      for (let i = 0; i < 6; i++) {
+        for (const t of dailyTaskSchedule(`machine-${i}`, y, mo, d, tz)) {
+          assert.equal(t.timezone, 'UTC');
+          const hour = Number(t.startUtc.slice(0, 2));
+          assert.ok(hour >= 7 && hour < 22, `${tz} ${y}-${mo}-${d} 启动 ${t.startUtc} UTC`);
+          assert.ok(isAllowedTaskStart(new Date(t.startIso), tz));
+          const startMin = hour * 60 + Number(t.startUtc.slice(3, 5));
+          assert.ok(startMin + t.maxMinutes <= 22 * 60 + 30, '结束越 22:30 UTC');
+          const lp = zonedParts(new Date(t.startIso), tz);
+          assert.deepEqual([lp.year, lp.month, lp.day], [y, mo, d]);
+        }
+      }
+    }
+    // UTC 凌晨 3 点不许启动，不管传什么时区
+    assert.equal(isAllowedTaskStart(new Date(Date.UTC(2026, 6, 15, 3, 0)), tz), false);
+    assert.equal(maxTaskMinutesFrom(new Date(Date.UTC(2026, 6, 15, 3, 0)), tz), 0);
+  }
+});
+await test('定时器配置固定 UTC，窗口北京时间换算固定', () => {
+  for (const tz of ['UTC', 'Asia/Tokyo', 'America/Phoenix', 'bad/tz', undefined]) {
+    const lines = timerCalendarLines(tz);
+    assert.equal(lines.length, 5);
+    for (const line of lines) {
+      assert.match(line, /^OnCalendar=\*-\*-\* (07|10|13|16|19):30:00 UTC$/);
+    }
+    assert.equal(windowBeijingLabel(tz), '北京时间 15:30~次日 04:00');
+    assert.match(taskWindowLabel(tz), /固定按 UTC 白天运行/);
+    assert.match(taskWindowLabel(tz), /UTC 凌晨 00:00~07:00 不运行/);
+  }
+});
+await test('添加机器传任何 timezone 都存 UTC，不报错', async () => {
+  const env2 = makeEnv();
+  let r = await call(env2, '/api/login', post({ password: 'test-password' }));
+  const c2 = r.headers.get('set-cookie').split(';')[0];
+  for (const [name, tz] of [['东京机', 'Asia/Tokyo'], ['凤凰城机', 'America/Phoenix'],
+    ['坏值机', 'Europe/London'], ['默认机', undefined]]) {
+    const body = { name, account_type: 'free' };
+    if (tz !== undefined) body.timezone = tz;
+    r = await call(env2, '/api/machines', post(body, { cookie: c2 }));
+    assert.equal(r.status, 201, name);
+    assert.equal((await r.json()).timezone, 'UTC', name);
+  }
+  const list = await (await call(env2, '/api/machines', { headers: { cookie: c2 } })).json();
+  assert.equal(list.timezones, undefined); // 接口不再下发时区选项
+  assert.ok(list.machines.every((m) => m.timezone === 'UTC' && m.timezone_label === 'UTC'));
+  assert.ok(list.machines.every((m) => m.window_beijing === '北京时间 15:30~次日 04:00'));
+});
+await test('改设置传 timezone 归一化为 UTC，同步回送 UTC 定时器', async () => {
+  const patch = (id, body) => call(env, `/api/machines/${id}/settings`,
+    { method: 'PATCH', headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify(body) });
+  let r = await patch(machineA, { timezone: 'America/Phoenix' });
+  assert.equal(r.status, 200);
+  let j = await r.json();
+  assert.equal(j.machine.timezone, 'UTC');
+  assert.equal(j.pending_sync, true);
+  r = await patch(machineA, { timezone: 'Asia/Shanghai' }); // 旧客户端乱传也不报错
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).machine.timezone, 'UTC');
+  const list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
+  assert.ok(list.machines.every((m) => m.timezone === 'UTC'));
+  // 下次同步：配置时区恒 UTC，定时器行全是 UTC，待下发清除
+  j = await (await syncA()).json();
+  assert.equal(j.config.timezone, 'UTC');
+  assert.equal(j.config.timer_calendar.length, 5);
+  assert.ok(j.config.timer_calendar.every((l) => l.endsWith(' UTC')));
+  const list2 = await (await call(env, '/api/machines', { headers: { cookie } })).json();
+  assert.equal(list2.machines.find((m) => m.id === machineA).config_pending, false);
+  assert.equal(list2.machines.find((m) => m.id === machineA).progress.utcMonth,
+    utcMonthKey());
+});
+
+console.log('界面检查');
+await test('UISwitch 绿色、打码眼睛、北京时间、自适应都在', () => {
+  const html = panelHtml();
+  assert.ok(html.includes('#30d158'));
+  assert.ok(html.includes('type="password"'));
+  assert.ok(html.includes('data-eye'));
+  assert.ok(html.includes('<title>Oracle实例闲置管家</title>'));
+  assert.ok(html.includes('id="app-name-input"'));
+  assert.ok(html.includes('id="app-name-save"'));
+  assert.ok(html.includes('Asia/Shanghai'));
+  assert.ok(html.includes('额度与数据密度'));
+  assert.ok(html.includes('id="monitor-master"'));
+  assert.ok(html.includes('id="manual-count"'));
+  assert.ok(html.includes('type="range"'));
+  assert.ok(html.includes('id="count-mode"'));
+  assert.ok(html.includes('id="density"'));
+  assert.ok(html.includes('精细') && html.includes('均衡') && html.includes('省额度'));
+  assert.ok(html.includes('数据截至'));
+  assert.ok(html.includes('待下发'));
+  assert.ok(html.includes('下次任务结束同步时生效'));
+  assert.ok(html.includes('北京时间每月 1 日 08:00 重置'));
+  assert.ok(html.includes('固定按 UTC 白天运行'));
+  assert.ok(html.includes('UTC 凌晨 00:00~07:00 不运行'));
+  assert.ok(html.includes('北京时间 15:30~次日 04:00')); // UTC 窗口的北京时间换算
+  // 没有时区选择器：添加表单和机器卡片都不选时区
+  assert.ok(!html.includes('id="tz-sheet"'), '不应有时区底部弹窗');
+  assert.ok(!html.includes('id="new-timezone-btn"'), '添加机器不应选时区');
+  assert.ok(!html.includes('data-timezone'), '机器卡片不应改时区');
+  for (const label of ['亚太（东京/首尔/新加坡）', '美国西部（圣何塞/凤凰城）', '美国东部（阿什本）',
+    'Asia/Tokyo', 'America/Los_Angeles', 'America/New_York']) {
+    assert.ok(!html.includes(label), '界面不应再出现区域时区 ' + label);
+  }
+  assert.ok(!html.includes('轮询'));
+  assert.ok(html.includes('width=device-width'));
+  assert.ok(html.includes('@media (max-width:480px)'));
+  const urls = html.match(/https?:\/\/[^\s"']+/g) || [];
+  assert.ok(urls.every((u) => u.includes('example')), '界面只能出现示例域名: ' + urls.join(','));
+});
+
+console.log('系统版本与存活天数（参照 vps-panel-cf）');
+await test('存活天数：开通日算第 1 天，按北京时间日历日累计', () => {
+  const a = aliveInfo({ createdAt: '2026-12-01T02:00:00Z', now: new Date('2026-12-21T02:00:00Z') });
+  assert.equal(a.days, 21);
+  assert.equal(a.label, '存活 21 天');
+  assert.equal(a.frozen, false);
+});
+await test('存活不足 1 天显示小时/分钟', () => {
+  const now = new Date('2026-12-21T10:00:00Z');
+  assert.equal(aliveInfo({ createdAt: '2026-12-21T05:00:00Z', now }).label, '存活 5 小时');
+  assert.equal(aliveInfo({ createdAt: '2026-12-21T09:30:00Z', now }).label, '存活 30 分钟');
+});
+await test('离线冻结：超 48 小时没同步，天数停在上次同步那天', () => {
+  const a = aliveInfo({
+    createdAt: '2026-12-01T02:00:00Z', lastSyncAt: '2026-12-10 10:00:00',
+    now: new Date('2026-12-21T02:00:00Z'),
+  });
+  assert.equal(a.frozen, true);
+  assert.equal(a.days, 10); // 12-01 开通到 12-10 同步，共 10 天，不继续涨
+  // 48 小时内同步过则照常累计到今天
+  const b = aliveInfo({
+    createdAt: '2026-12-01T02:00:00Z', lastSyncAt: '2026-12-20 10:00:00',
+    now: new Date('2026-12-21T02:00:00Z'),
+  });
+  assert.equal(b.frozen, false);
+  assert.equal(b.days, 21);
+});
+await test('手动改存活天数反推基准日，非法值拒绝', () => {
+  const now = new Date('2026-12-21T02:00:00Z'); // 北京时间 12-21
+  assert.equal(aliveBaseDateForDays(18, now), '2026-12-04');
+  assert.equal(aliveInfo({ aliveBaseDate: '2026-12-04', now }).days, 18);
+  for (const bad of [0, -1, 1.5, 'x', 36501]) assert.equal(aliveBaseDateForDays(bad, now), null);
+});
+await test('系统版本清洗：去控制字符、限长', () => {
+  assert.equal(sanitizeOsText('  Ubuntu 24.04.1 LTS\n'), 'Ubuntu 24.04.1 LTS');
+  assert.equal(sanitizeOsText('x'.repeat(200)).length, 80);
+  assert.equal(sanitizeOsText(null), '');
+});
+await test('小管家上报系统版本入库，卡片数据带存活标签', async () => {
+  const r = await syncA({ event: 'task_end', arch: 'ARM',
+    os_pretty: 'Ubuntu 24.04.1 LTS', kernel: '6.8.0-1013-oracle' });
+  assert.equal(r.status, 200);
+  const list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
+  const a = list.machines.find((m) => m.id === machineA);
+  assert.equal(a.os_pretty, 'Ubuntu 24.04.1 LTS');
+  assert.equal(a.kernel, '6.8.0-1013-oracle');
+  assert.ok(a.first_seen_at);
+  assert.ok(a.alive_days >= 1);
+  assert.ok(a.alive_label.startsWith('存活 '));
+});
+await test('系统版本恶意字符串入库清洗、界面转义显示', async () => {
+  const env2 = makeEnv();
+  let r = await call(env2, '/api/login', post({ password: 'test-password' }));
+  const c2 = r.headers.get('set-cookie').split(';')[0];
+  r = await call(env2, '/api/machines', post({ name: '清洗机', account_type: 'free' }, { cookie: c2 }));
+  const tok = (await r.json()).install_command.match(/--token (\S+)/)[1];
+  r = await call(env2, '/api/agent/sync', post(
+    { event: 'install', arch: 'AMD', os_pretty: '<script>alert(1)</script>\u0007Debian 12', kernel: '6.1' },
+    { authorization: `Bearer ${tok}` }));
+  assert.equal(r.status, 200);
+  const list = await (await call(env2, '/api/machines', { headers: { cookie: c2 } })).json();
+  assert.ok(!list.machines[0].os_pretty.includes('\u0007'));
+  const html = panelHtml();
+  assert.ok(html.includes('esc(m.os_pretty'), '系统版本必须转义后显示');
+  assert.ok(html.includes('function esc('));
+});
+await test('手动改存活天数往返一致且只改这一台', async () => {
+  const patch = (id, body) => call(env, `/api/machines/${id}/settings`,
+    { method: 'PATCH', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body) });
+  let r = await patch(machineA, { alive_days_manual: 18 });
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).machine.alive_days, 18);
+  const list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
+  assert.equal(list.machines.find((m) => m.id === machineA).alive_days, 18);
+  assert.notEqual(list.machines.find((m) => m.id === machineB).alive_days, 18);
+  // 非法值拒绝且不覆盖
+  r = await patch(machineA, { alive_days_manual: 0 });
+  assert.equal(r.status, 400);
+  const list2 = await (await call(env, '/api/machines', { headers: { cookie } })).json();
+  assert.equal(list2.machines.find((m) => m.id === machineA).alive_days, 18);
+});
+await test('卡片顺序：∞ 无限期在存活标签之前，带 OS 图标与 Oracle 标记', () => {
+  const html = panelHtml();
+  const card = html.slice(html.indexOf('function machineCard'));
+  assert.ok(card.indexOf('∞ 无限期') > 0);
+  assert.ok(card.indexOf('∞ 无限期') < card.indexOf('alive_label'), '无限期 pill 必须在存活之前');
+  assert.ok(html.includes('function osIcon('));
+  assert.ok(html.includes('osIcon(m.os_pretty)'), '系统文字前要有 OS 图标');
+  assert.ok(html.includes('data:image/png;base64,'), 'Oracle 标记用官方图样');
+  assert.ok(html.includes('data-alive-save'), '卡片要有存活天数手动改+保存');
+  const agent = readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8');
+  assert.ok(agent.includes('/etc/os-release') && agent.includes('PRETTY_NAME'));
+  assert.ok(agent.includes('os_pretty'));
+});
+
+
+await test('主题小时解析与 OS 图标同行（真实渲染抓到的两个 bug）', () => {
+  const html = panelHtml();
+  // zh-CN 的 hour 格式化带「时」字（如「10时」），Number() 会得到 NaN，
+  // 导致白天也恒为深色；必须用 formatToParts 取纯数字小时。
+  assert.ok(html.includes("formatToParts(new Date()).find(p=>p.type==='hour')"),
+    '主题必须用 formatToParts 解析北京时间小时');
+  assert.ok(!html.includes("hour:'numeric',hour12:false}).format(new Date()))"),
+    '不能再对带「时」的字符串直接 Number()');
+  // .osline 用 flex 时图标和系统文字会被拆到两行；图标须与文字同行。
+  const osline = html.match(/\.osline\{[^}]*\}/)[0];
+  assert.ok(!osline.includes('display:flex'), 'OS 图标与系统文字必须同行: ' + osline);
+  assert.ok(html.includes('.alive-edit button{white-space:nowrap;flex:none}'),
+    '存活天数保存按钮不能在桌面窄卡片里竖排换行');
+});
+
+console.log('注册国家匹配（可选）');
+await test('国家输入解析：代码/国家名都认，乱填拒绝，空=清除', () => {
+  assert.equal(parseCountryInput('US'), 'US');
+  assert.equal(parseCountryInput('jp'), 'JP');
+  assert.equal(parseCountryInput(' 美国 '), 'US');
+  assert.equal(parseCountryInput('United Kingdom'), 'GB');
+  assert.equal(parseCountryInput('韩国'), 'KR');
+  assert.equal(parseCountryInput(''), '');
+  assert.equal(parseCountryInput(null), '');
+  for (const bad of ['XX', 'ZZ', 'A1', 'USA1', '火星', 'US; rm -rf /', 'U']) {
+    assert.equal(parseCountryInput(bad), null, bad);
+  }
+  assert.equal(normalizeCountryMode('manual'), 'manual');
+  assert.equal(normalizeCountryMode('off'), 'off');
+  assert.equal(normalizeCountryMode('bad'), 'auto');
+});
+await test('国家匹配表：语言/风格/模板/项目标签', () => {
+  const expect = { US: 'en-US', GB: 'en-GB', JP: 'ja', KR: 'ko', SG: 'en-SG',
+    CN: 'zh-CN', HK: 'zh-HK', TW: 'zh-TW', DE: 'de', FR: 'fr', AU: 'en-AU', IN: 'en-IN' };
+  for (const [code, lang] of Object.entries(expect)) {
+    const m = resolveCountry({ countryMode: 'manual', countryCode: code, autoMatch: true });
+    assert.equal(m.effective_country, code, code);
+    assert.equal(m.language, lang, code);
+    assert.ok(m.templates.length >= 3 && m.templates.every((t) => SITE_TEMPLATES.includes(t)), code);
+    assert.ok(m.project_tags.length >= 1, code);
+    assert.equal(COUNTRY_PROFILES[code].language, lang, code);
+  }
+  // CN/HK/TW 都是中文系但代码不混
+  assert.ok(resolveCountry({ countryMode: 'manual', countryCode: 'HK' }).language.startsWith('zh'));
+});
+await test('模式解析：手动覆盖识别、手动模式不偷用识别、不指定/关开关用通用英文', () => {
+  // 自动模式：没手动用识别结果
+  let m = resolveCountry({ countryMode: 'auto', detectedCountry: 'JP', autoMatch: true });
+  assert.equal(m.effective_country, 'JP'); assert.equal(m.source, 'detected');
+  // 自动模式填了手动：手动覆盖识别
+  m = resolveCountry({ countryMode: 'auto', countryCode: 'US', detectedCountry: 'JP', autoMatch: true });
+  assert.equal(m.effective_country, 'US'); assert.equal(m.source, 'manual');
+  // 手动模式没填：未确定，不用识别结果凑
+  m = resolveCountry({ countryMode: 'manual', detectedCountry: 'JP', autoMatch: true });
+  assert.equal(m.effective_country, null); assert.equal(m.language, 'en');
+  assert.equal(m.label, '未确定，用通用英文');
+  // 不指定 / 开关关：都用通用英文
+  for (const args of [
+    { countryMode: 'off', countryCode: 'US', detectedCountry: 'JP', autoMatch: true },
+    { countryMode: 'manual', countryCode: 'US', autoMatch: false },
+    { countryMode: 'auto', detectedCountry: 'JP', autoMatch: false },
+  ]) {
+    m = resolveCountry(args);
+    assert.equal(m.effective_country, null);
+    assert.equal(m.language, 'en');
+    assert.equal(m.label, '未确定，用通用英文');
+  }
+  // 什么都没有：未确定
+  m = resolveCountry({});
+  assert.equal(m.known, false); assert.equal(m.language, 'en');
+});
+await test('项目推荐按国家标签筛选，未确定不筛选', () => {
+  const projects = [
+    { name: '美式项目', tags: 'en,us' },
+    { name: '日语项目', tags: 'ja,jp' },
+    { name: '通用项目', tags: 'general' },
+    { name: '无标签项目', tags: '' },
+  ];
+  const us = resolveCountry({ countryMode: 'manual', countryCode: 'US', autoMatch: true });
+  assert.deepEqual(recommendProjects(projects, us).map((p) => p.name), ['美式项目', '通用项目']);
+  const jp = resolveCountry({ countryMode: 'manual', countryCode: 'JP', autoMatch: true });
+  assert.deepEqual(recommendProjects(projects, jp).map((p) => p.name), ['日语项目', '通用项目']);
+  const unknown = resolveCountry({});
+  assert.equal(recommendProjects(projects, unknown).length, 4);
+  const off = resolveCountry({ countryMode: 'manual', countryCode: 'US', autoMatch: false });
+  assert.equal(recommendProjects(projects, off).length, 4);
+  assert.deepEqual(parseProjectTags('en, US，ja'), ['en', 'us', 'ja']);
+});
+await test('添加机器可选国家：填了生效、留空未确定、填错拒绝不建', async () => {
+  const env2 = makeEnv();
+  let r = await call(env2, '/api/login', post({ password: 'test-password' }));
+  const c2 = r.headers.get('set-cookie').split(';')[0];
+  r = await call(env2, '/api/machines', post(
+    { name: '日本机', account_type: 'free', country_code: '日本' }, { cookie: c2 }));
+  assert.equal(r.status, 201);
+  let j = await r.json();
+  assert.equal(j.country_code, 'JP');
+  assert.equal(j.country_mode, 'manual');
+  assert.equal(j.country_match.language, 'ja');
+  r = await call(env2, '/api/machines', post(
+    { name: '未定机', account_type: 'free' }, { cookie: c2 }));
+  j = await r.json();
+  assert.equal(j.country_code, '');
+  assert.equal(j.country_mode, 'auto');
+  assert.equal(j.country_match.label, '未确定，用通用英文');
+  r = await call(env2, '/api/machines', post(
+    { name: '填错机', account_type: 'free', country_code: 'XX' }, { cookie: c2 }));
+  assert.equal(r.status, 400);
+  const list = await (await call(env2, '/api/machines', { headers: { cookie: c2 } })).json();
+  assert.equal(list.machines.length, 2); // 填错的那台没建出来
+});
+await test('国家设置往返：模式/手动/开关逐台独立，填错不覆盖', async () => {
+  const patch = (id, body) => call(env, `/api/machines/${id}/settings`,
+    { method: 'PATCH', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body) });
+  let r = await patch(machineA, { country_mode: 'manual', country_code: 'US' });
+  assert.equal(r.status, 200);
+  let m = (await r.json()).machine;
+  assert.equal(m.country_code, 'US');
+  assert.equal(m.country_match.language, 'en-US');
+  assert.equal(m.auto_match, 1);
+  // 填错拒绝且不覆盖旧国家
+  r = await patch(machineA, { country_code: '火星' });
+  assert.equal(r.status, 400);
+  let list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
+  assert.equal(list.machines.find((x) => x.id === machineA).country_code, 'US');
+  // 国家匹配开关拨动自动保存，只影响这一台
+  r = await patch(machineA, { auto_match: 0 });
+  m = (await r.json()).machine;
+  assert.equal(m.auto_match, 0);
+  assert.equal(m.country_match.label, '未确定，用通用英文');
+  list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
+  assert.equal(list.machines.find((x) => x.id === machineB).auto_match, 1);
+  assert.equal(list.machines.find((x) => x.id === machineB).country_code, '');
+  // 拨回来 + 改模式为不指定
+  r = await patch(machineA, { auto_match: 1, country_mode: 'off' });
+  m = (await r.json()).machine;
+  assert.equal(m.country_match.effective_country, null);
+  // 清除手动国家 + 回到自动
+  r = await patch(machineA, { country_mode: 'auto', country_code: '' });
+  m = (await r.json()).machine;
+  assert.equal(m.country_code, '');
+  assert.equal(m.country_mode, 'auto');
+});
+await test('小管家上报识别国家入库，同步回送匹配结果，乱传不覆盖', async () => {
+  let r = await syncA({ event: 'install', detected_country: 'SG' });
+  assert.equal(r.status, 200);
+  let j = await r.json();
+  assert.equal(j.config.country_match.effective_country, 'SG');
+  assert.equal(j.config.country_match.language, 'en-SG');
+  let list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
+  let a = list.machines.find((x) => x.id === machineA);
+  assert.equal(a.detected_country, 'SG');
+  assert.equal(a.country_match.source, 'detected');
+  // 乱传/空值不覆盖已识别结果
+  r = await syncA({ event: 'task_end', detected_country: 'XX' });
+  assert.equal(r.status, 200);
+  list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
+  assert.equal(list.machines.find((x) => x.id === machineA).detected_country, 'SG');
+  // 手动填了就以手动为准（覆盖识别）
+  await call(env, `/api/machines/${machineA}/settings`,
+    { method: 'PATCH', headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ country_mode: 'manual', country_code: 'DE' }) });
+  list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
+  a = list.machines.find((x) => x.id === machineA);
+  assert.equal(a.country_match.effective_country, 'DE');
+  assert.equal(a.country_match.language, 'de');
+  // 还原，避免影响其他测试的预期
+  await call(env, `/api/machines/${machineA}/settings`,
+    { method: 'PATCH', headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ country_mode: 'auto', country_code: '' }) });
+});
+await test('项目标签入库与按机器推荐接口', async () => {
+  const add = (name, tags) => call(env, '/api/projects',
+    post({ name, repo_url: 'https://github.com/example/' + name, stack: 'Go', tags }, { cookie }));
+  assert.equal((await add('us-proj', 'en,us')).status, 201);
+  assert.equal((await add('ja-proj', 'ja')).status, 201);
+  assert.equal((await add('general-proj', 'general')).status, 201);
+  const all = await (await call(env, '/api/projects', { headers: { cookie } })).json();
+  assert.ok(all.projects.find((p) => p.name === 'us-proj').tags.includes('us'));
+  // machineA 识别国家 SG（en-SG 标签含 en）：推荐含 en 的和 general，不含纯 ja
+  const rec = await (await call(env,
+    `/api/projects/recommended?machine_id=${machineA}`, { headers: { cookie } })).json();
+  assert.equal(rec.country_match.effective_country, 'SG');
+  const names = rec.projects.map((p) => p.name);
+  assert.ok(names.includes('us-proj') && names.includes('general-proj'));
+  assert.ok(!names.includes('ja-proj'));
+  // 不指定机器：不筛选
+  const recAll = await (await call(env, '/api/projects/recommended', { headers: { cookie } })).json();
+  assert.ok(recAll.projects.length >= 4);
+});
+await test('界面有国家匹配开关/模式/手动输入，添加机器国家可选', () => {
+  const html = panelHtml();
+  assert.ok(html.includes('id="new-country"'), '添加机器要有可选国家输入');
+  assert.ok(html.includes('注册国家（可选'));
+  assert.ok(html.includes('data-switch="auto_match"'), '卡片要有国家匹配开关');
+  assert.ok(html.includes('data-country-mode'), '卡片要有模式选择');
+  assert.ok(html.includes('自动识别') && html.includes('手动输入') && html.includes('不指定'));
+  assert.ok(html.includes('data-country-input') && html.includes('data-country-save'));
+  assert.ok(html.includes('生效国家'));
+  assert.ok(html.includes('id="proj-tags"'), '项目池要有标签输入');
+  const agent = readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8');
+  assert.ok(agent.includes('check_public_ip_country'), '小管家要有公网 IP 国家查询');
+  assert.ok(html.includes('我换了IP，更新IP记录'), '卡片要有换 IP 更新记录按钮');
+  assert.ok(!html.includes('我换了IP，重新识别国家'), '旧按钮文案不应残留');
+  assert.ok(html.includes('换 IP 一般还在同一地区（如圣何塞）'), '卡片要说明同地区换 IP 国家通常不变');
+  assert.ok(html.includes('国家没变则语言/模板/项目匹配不变'), '卡片要说明国家没变匹配不变');
+  assert.ok(html.includes('已排队，下次同步时更新IP记录'), '按钮要有排队状态');
+  assert.ok(html.includes('data-country-recheck'), '按钮要绑定排队接口');
+  assert.ok(agent.includes('detected_country'), '同步要上报识别国家');
+  assert.ok(agent.includes('IP_STATE_FILE'), '上次公网 IP 和国家要缓存');
+  assert.ok(agent.includes('ip_changed') && agent.includes('country_check_ok'));
+  assert.ok(html.includes('自动识别国家') && html.includes('上次检查'));
+  assert.ok(!html.includes('每次同步顺带核对'), '普通同步不应再核对 IP');
+});
+
+
+await test('IP 国家更新判定：首次/同 IP/按钮重查强制更新/失败保留/兜底', () => {
+  // 首次识别
+  let u = detectedCountryUpdate({ publicIpHash: 'h1', reportedCountry: 'SG', checkOk: true });
+  assert.deepEqual(u, { detectedCountry: 'SG', ipHash: 'h1', ipChanged: false, countryChanged: false, checked: true });
+  // 非重查同 IP：沿用已识别国家（普通同步面板根本不采信上报值）
+  u = detectedCountryUpdate({ previousCountry: 'SG', previousIpHash: 'h1',
+    publicIpHash: 'h1', reportedCountry: 'JP', checkOk: true });
+  assert.equal(u.detectedCountry, 'SG'); assert.equal(u.ipChanged, false);
+  // 按钮重查：哪怕 IP 没变也用新 loc 覆盖
+  u = detectedCountryUpdate({ previousCountry: 'SG', previousIpHash: 'h1',
+    publicIpHash: 'h1', reportedCountry: 'JP', checkOk: true, forceUpdate: true });
+  assert.equal(u.detectedCountry, 'JP'); assert.equal(u.ipChanged, false);
+  // 换 IP 重查：用新国家并记变化
+  u = detectedCountryUpdate({ previousCountry: 'SG', previousIpHash: 'h1',
+    publicIpHash: 'h2', reportedCountry: 'JP', checkOk: true, forceUpdate: true });
+  assert.equal(u.detectedCountry, 'JP'); assert.equal(u.ipChanged, true);
+  // 同地区换 IP（圣何塞换地址）：IP 变、国家没变，匹配不变
+  u = detectedCountryUpdate({ previousCountry: 'US', previousIpHash: 'h1',
+    publicIpHash: 'h2', reportedCountry: 'US', checkOk: true, forceUpdate: true });
+  assert.equal(u.detectedCountry, 'US'); assert.equal(u.ipHash, 'h2');
+  assert.equal(u.ipChanged, true); assert.equal(u.countryChanged, false);
+  // 国家真变了才标 countryChanged
+  u = detectedCountryUpdate({ previousCountry: 'SG', previousIpHash: 'h1',
+    publicIpHash: 'h2', reportedCountry: 'JP', checkOk: true, forceUpdate: true });
+  assert.equal(u.countryChanged, true);
+  // 查询失败且无兜底：旧国家/旧哈希都保留
+  u = detectedCountryUpdate({ previousCountry: 'JP', previousIpHash: 'h2',
+    reportedCountry: 'JP', checkOk: false, forceUpdate: true });
+  assert.deepEqual(u, { detectedCountry: 'JP', ipHash: 'h2', ipChanged: false, countryChanged: false, checked: false });
+  // trace 失败但 Cloudflare 头兜底：用兜底国家
+  u = detectedCountryUpdate({ previousCountry: 'JP', previousIpHash: 'h2',
+    publicIpHash: 'h3', fallbackCountry: 'US', checkOk: false, forceUpdate: true });
+  assert.equal(u.detectedCountry, 'US'); assert.equal(u.ipChanged, true); assert.equal(u.checked, true);
+  // 排队状态：成功清除；失败保留一次；第二次失败清除；没补报不变
+  assert.deepEqual(countryRecheckOutcome({ pending: true, attempts: 0, reportedDone: true, checked: true }),
+    { pending: false, attempts: 0, retained: false, cleared: true });
+  assert.deepEqual(countryRecheckOutcome({ pending: true, attempts: 0, reportedDone: true, checked: false }),
+    { pending: true, attempts: 1, retained: true, cleared: false });
+  assert.deepEqual(countryRecheckOutcome({ pending: true, attempts: 1, reportedDone: true, checked: false }),
+    { pending: false, attempts: 0, retained: false, cleared: true });
+  assert.deepEqual(countryRecheckOutcome({ pending: true, attempts: 0, reportedDone: false, checked: false }),
+    { pending: true, attempts: 0, retained: false, cleared: false });
+});
+await test('按钮排队更新 IP 记录：普通同步不查、补报清除、失败保留一次、逐台隔离', async () => {
+  const env3 = makeEnv();
+  let r = await call(env3, '/api/login', post({ password: 'test-password' }));
+  const c3 = r.headers.get('set-cookie').split(';')[0];
+  r = await call(env3, '/api/machines', post({ name: '换IP机', account_type: 'free' }, { cookie: c3 }));
+  const j0 = await r.json();
+  const tok = j0.install_command.match(/--token (\S+)/)[1];
+  r = await call(env3, '/api/machines', post({ name: '另一台', account_type: 'free' }, { cookie: c3 }));
+  const other = await r.json();
+  const sync = (body, headers = {}) => call(env3, '/api/agent/sync',
+    post({ event: 'task_end', arch: 'aarch64', ...body },
+      { authorization: `Bearer ${tok}`, ...headers }));
+  const view = async (id = j0.id) => {
+    const list = await (await call(env3, '/api/machines', { headers: { cookie: c3 } })).json();
+    return list.machines.find((x) => x.id === id);
+  };
+  const pressButton = () => call(env3, `/api/machines/${j0.id}/country/recheck`,
+    post({}, { cookie: c3 }));
+  // 安装首次识别
+  r = await sync({ event: 'install', public_ip: '203.0.113.10',
+    detected_country: 'SG', ip_changed: false, country_check_ok: true });
+  let j = await r.json();
+  assert.equal(j.config.country_match.effective_country, 'SG');
+  assert.equal(j.config.recheck_country, false);
+  let m = await view();
+  assert.equal(m.detected_country, 'SG');
+  assert.ok(m.country_checked_at, '要记上次检查时间');
+  assert.equal(m.last_public_ip_hash, undefined, '面板不下发 IP 哈希');
+  assert.equal(m.country_recheck_pending, false);
+  // 普通任务结束同步：哪怕上报新 IP/新国家也不采信（不每次核对）
+  r = await sync({ public_ip: '203.0.113.20',
+    detected_country: 'JP', ip_changed: true, country_check_ok: true });
+  j = await r.json();
+  assert.equal(j.config.country_match.effective_country, 'SG');
+  assert.equal(j.config.recheck_country, false);
+  assert.equal((await view()).detected_country, 'SG');
+  // 点按钮排队，只影响这一台
+  r = await pressButton();
+  assert.equal(r.status, 200);
+  j = await r.json();
+  assert.equal(j.country_recheck_pending, true);
+  assert.equal(j.machine.country_recheck_pending, true);
+  assert.equal((await view(other.id)).country_recheck_pending, false, '逐台隔离');
+  // 下次普通同步回送标记，排队仍在（等小管家补报）
+  r = await sync({ detected_country: 'SG', country_check_ok: false });
+  j = await r.json();
+  assert.equal(j.config.recheck_country, true);
+  assert.equal((await view()).country_recheck_pending, true);
+  // 小管家查完补报：更新国家并重新匹配，排队清除
+  r = await sync({ event: 'manual', public_ip: '203.0.113.20',
+    detected_country: 'JP', ip_changed: true, country_check_ok: true,
+    country_recheck_done: true });
+  j = await r.json();
+  assert.equal(j.config.recheck_country, false);
+  assert.equal(j.config.country_check.recheck_cleared, true);
+  assert.equal(j.config.country_match.effective_country, 'JP');
+  assert.equal(j.config.country_match.language, 'ja');
+  m = await view();
+  assert.equal(m.detected_country, 'JP');
+  assert.equal(m.country_recheck_pending, false);
+  assert.ok(m.last_ip_changed_at, '要记上次 IP 变化时间');
+  // 同地区换 IP、国家没变：更新 IP 记录，语言/模板/标签匹配不变
+  const matchBefore = (await view()).country_match;
+  await pressButton();
+  r = await sync({ event: 'manual', public_ip: '203.0.113.21',
+    detected_country: 'JP', ip_changed: true, country_check_ok: true,
+    country_recheck_done: true });
+  j = await r.json();
+  assert.equal(j.config.country_check.ip_changed, true);
+  assert.equal(j.config.country_check.country_changed, false, '同地区换 IP 国家没变');
+  assert.equal(j.config.country_check.matching_unchanged, true);
+  assert.deepEqual(j.config.country_match, matchBefore, '国家没变匹配不变');
+  m = await view();
+  assert.equal(m.detected_country, 'JP');
+  assert.ok(m.country_checked_at && m.last_ip_changed_at, 'IP 记录/检查时间已更新');
+  assert.equal(m.country_recheck_pending, false);
+  // 重查失败：保留排队再试一次；第二次失败清除，旧国家保留
+  await pressButton();
+  r = await sync({}); j = await r.json();
+  assert.equal(j.config.recheck_country, true);
+  r = await sync({ event: 'manual', public_ip: '', detected_country: 'JP',
+    ip_changed: false, country_check_ok: false, country_recheck_done: true });
+  j = await r.json();
+  assert.equal(j.config.country_check.checked, false);
+  assert.equal(j.config.country_check.recheck_retained, true);
+  assert.equal(j.config.recheck_country, true, '失败保留排队，下次同步再试');
+  assert.equal((await view()).detected_country, 'JP');
+  r = await sync({ event: 'manual', public_ip: '', detected_country: 'JP',
+    ip_changed: false, country_check_ok: false, country_recheck_done: true });
+  j = await r.json();
+  assert.equal(j.config.recheck_country, false, '第二次失败清除排队，避免循环');
+  assert.equal((await view()).country_recheck_pending, false);
+  assert.equal((await view()).detected_country, 'JP');
+  // 手动国家优先：按钮重查更新识别结果，但生效仍是手动
+  await call(env3, `/api/machines/${j0.id}/settings`,
+    { method: 'PATCH', headers: { 'content-type': 'application/json', cookie: c3 },
+      body: JSON.stringify({ country_mode: 'manual', country_code: 'DE' }) });
+  await pressButton();
+  r = await sync({}); j = await r.json();
+  assert.equal(j.config.recheck_country, true);
+  r = await sync({ event: 'manual', public_ip: '203.0.113.30',
+    detected_country: 'KR', ip_changed: true, country_check_ok: true,
+    country_recheck_done: true });
+  j = await r.json();
+  assert.equal(j.config.country_check.detected_country, 'KR');
+  assert.equal(j.config.country_match.effective_country, 'DE');
+  assert.equal(j.config.country_match.language, 'de');
+  // 清除手动后按钮重查 trace 失败，靠 CF 头兜底
+  await call(env3, `/api/machines/${j0.id}/settings`,
+    { method: 'PATCH', headers: { 'content-type': 'application/json', cookie: c3 },
+      body: JSON.stringify({ country_mode: 'auto', country_code: '' }) });
+  await pressButton();
+  r = await sync({}); j = await r.json();
+  assert.equal(j.config.recheck_country, true);
+  r = await sync({ event: 'manual', public_ip: '', detected_country: 'KR',
+    ip_changed: false, country_check_ok: false, country_recheck_done: true },
+    { 'cf-ipcountry': 'US', 'cf-connecting-ip': '203.0.113.40' });
+  j = await r.json();
+  assert.equal(j.config.country_check.ip_changed, true);
+  assert.equal(j.config.country_match.effective_country, 'US');
+  assert.equal(j.config.recheck_country, false);
+});
+await test('普通同步不查 IP：查询只在安装/按钮标记/菜单重查时，定时器不变', () => {
+  const agent = readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8');
+  // 查询函数只定义一次、只在 sync_once 的条件分支里调用一次
+  assert.equal((agent.match(/check_public_ip_country/g) || []).length, 2);
+  assert.ok(agent.includes('if [ "$event" = "install" ] || [ "$want_recheck" = "recheck" ] || [ "$RECHECK_COUNTRY" = "1" ]'),
+    '普通同步不得查 IP');
+  assert.ok(!/^\s*check_public_ip_country\s*$/m.test(agent), '不得无条件调用查询');
+  assert.ok(agent.includes('recheck_country') && agent.includes('country_recheck_done'));
+  assert.ok(agent.includes('我换了IP，更新IP记录'), '菜单要有手动更新 IP 记录');
+  assert.ok(!agent.includes('我换了IP，重新识别国家'), '菜单旧文案不应残留');
+  assert.equal((agent.match(/OnCalendar=/g) || []).length, 5);
+  const wrangler = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8');
+  assert.ok(!wrangler.includes('[triggers]') && !wrangler.includes('crons'));
+});
+
+
+console.log(`\n结果：${passed} 通过，${failed} 失败`);
+process.exit(failed ? 1 : 0);

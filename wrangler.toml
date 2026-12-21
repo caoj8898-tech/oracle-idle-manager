@@ -1,0 +1,27 @@
+# Oracle实例闲置管家 — Cloudflare Worker 骨架配置（未部署）
+# 部署时 Alex 自己改：database_id 换成自己创建的 D1，域名换成自己的；
+# 面板密码用 wrangler secret put PANEL_PASSWORD 设置，不写进这个文件。
+name = "oracle-idle-manager"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# 示例域名，部署时替换为自己的子域名
+# routes = [{ pattern = "panel.example.com", custom_domain = true }]
+
+[vars]
+# 本项目每日硬上限（全账号共享额度 请求10万/读500万/写10万；
+# 本面板只占 请求5000/读25万/写8000，给 vps-panel-cf 等其他项目留余量。
+# 代码里还有同一组硬顶，改这里也不能突破。）
+DAILY_REQUEST_CAP = "5000"
+
+# 没有 Cron 触发器：小管家本地静默跑任务、任务结束才同步；
+# 全账号用量校准在打开面板且上次检查超过 6 小时才做一次，
+# 需要只读令牌密钥 CF_ANALYTICS_TOKEN（wrangler secret put 设置，
+# 不写进文件）；没设令牌时不外呼，只靠本面板自计量定档。
+
+[[d1_databases]]
+binding = "DB"
+database_name = "oracle-idle-manager"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
