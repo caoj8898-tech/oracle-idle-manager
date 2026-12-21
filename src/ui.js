@@ -121,6 +121,16 @@ export function panelHtml() {
       <div id="projects"></div>
     </section>
 
+    <section class="card" style="margin-top:14px">
+      <h2>网站语言与内容风格</h2>
+      <p class="muted">每台机器单独定：注册国家不确定可以不填，面板按自动识别或你手动填的国家匹配网站语言/风格和开发项目标签；不确定就用通用英文。模板共 15 套不同版式，内容填你自己的真实内容。</p>
+      <label>Cloudflare 隧道令牌（可选，不用隧道就留空）</label>
+      <div class="secret-wrap">
+        <input type="password" id="tunnel-token" autocomplete="off">
+        <button class="eye" data-eye="tunnel-token" aria-label="显示或隐藏令牌">👁</button>
+      </div>
+    </section>
+
     <section class="card" style="margin-top:14px" id="quota-card">
       <h2>额度与数据密度</h2>
       <div class="row"><span>任务总开关</span>
@@ -152,15 +162,6 @@ export function panelHtml() {
       <p class="muted">名称是文字输入，点保存才生效；开关拨动仍然自动保存。</p>
     </section>
 
-    <section class="card" style="margin-top:14px">
-      <h2>网站语言与内容风格</h2>
-      <p class="muted">每台机器单独定：注册国家不确定可以不填，面板按自动识别或你手动填的国家匹配网站语言/风格和开发项目标签；不确定就用通用英文。模板共 15 套不同版式，内容填你自己的真实内容。</p>
-      <label>Cloudflare 隧道令牌（可选，不用隧道就留空）</label>
-      <div class="secret-wrap">
-        <input type="password" id="tunnel-token" autocomplete="off">
-        <button class="eye" data-eye="tunnel-token" aria-label="显示或隐藏令牌">👁</button>
-      </div>
-    </section>
   </section>
 </main>
 <div class="sheet-mask" id="sheet-mask"></div>

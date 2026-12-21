@@ -1254,6 +1254,12 @@ await test('普通同步不查 IP：查询只在安装/按钮标记/菜单重查
 });
 
 
+await test('板块顺序：网站语言与内容风格紧跟项目池之下', () => {
+  const html = panelHtml('Oracle实例闲置管家');
+  const idx = ['项目池（开发任务）','网站语言与内容风格','额度与数据密度','系统设置'].map(x=>html.indexOf(x));
+  assert.ok(idx.every(i=>i>=0));
+  assert.deepEqual(idx, [...idx].sort((a,b)=>a-b));
+});
 await test('主屏幕图标与 manifest：路由、PNG、名称、页面引用齐全', async () => {
   const env = makeEnv();
   for (const [path, size] of [['/favicon.png',64],['/apple-touch-icon.png',180],
