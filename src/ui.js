@@ -102,6 +102,16 @@ export function panelHtml() {
   .inst-meta{color:var(--muted);font-size:12px;margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
   .inf{background:#eef4ff;color:#0a66ff;border-radius:999px;padding:1px 7px;font-weight:600}
   body.dark .inf{background:#12325e;color:#7ab8ff}
+  .slimline{display:flex;justify-content:space-between;gap:10px;margin-top:7px;font-size:12.5px}
+  .slimline .k{color:var(--muted)}
+  .online{margin-left:auto;color:#12805c;font-size:12px;font-weight:600;white-space:nowrap}
+  body.dark .online{color:#30d158}
+  /* 网页版：每个区域占一行依次往下排，区域内机器横排 */
+  @media (min-width:900px){
+    .region-machines{display:grid;grid-template-columns:repeat(3,1fr);gap:0 22px}
+    .region-machines.c2{grid-template-columns:repeat(2,1fr)}
+    .region-machines.c1{grid-template-columns:1fr}
+  }
   .backlink{color:var(--blue);font-size:15px;background:none;padding:4px 0}
   .detail-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
   .stat .lab{color:var(--muted);font-size:12px}
@@ -216,7 +226,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.6</footer>
+<footer>Oracle实例闲置管家 v1.0.7</footer>
 <div class="toast" id="toast"></div>
 <script>
 const $=s=>document.querySelector(s);
@@ -361,25 +371,36 @@ function aliveMeta(m){
 // 点击进详情页看具体运行情况和数据。
 function instanceRow(m){
   const online=!!m.last_sync_at;
+  // 精简卡片（方案 B）：服务商/地区在区域标题行，这里不重复；
+  // 只留系统、今日/本月出站、网站与任务状态、存活，详情点进去看。
   return '<div class="inst" data-open-detail="'+m.id+'" role="button" tabindex="0">'+
   '<div class="inst-head"><span class="dot'+(online?'':' off')+'"></span>'+
   '<span class="inst-name">'+esc(m.name)+'</span>'+archBadge(m)+
-  '<span class="badge">'+(m.account_type==='upgraded'?'升级号':'免费号')+'</span></div>'+
+  '<span class="badge">'+(m.account_type==='upgraded'?'升级号':'免费号')+'</span>'+
+  '<span class="online">'+(online?'在线':'尚未同步')+'</span></div>'+
   osLine(m)+
+  '<div class="slimline"><span class="k">今日出站 '+(m.today_up_gb||0)+' GB</span>'+
+  '<span>本月 '+m.progress.usedGB+' / '+m.progress.targetGB+' GB</span></div>'+
+  '<div class="slimline"><span class="k">'+esc(m.site_status||'网站待布置')+
+  (m.current_task?' · '+esc(m.current_task):(m.dev_status?' · '+esc(m.dev_status):''))+'</span></div>'+
   '<div class="inst-meta">'+aliveMeta(m)+
-  '<span>本月出站 '+m.progress.usedGB+' / '+m.progress.targetGB+' GB</span>'+
   '<span>'+(m.last_sync_at?'上次同步 '+esc(m.last_sync_at):'尚未同步')+'</span></div></div>';
 }
 // 区域卡片：标题前对应国家国旗，区域内 ARM 第一、AMD 按添加先后
 // （后端 groupMachinesByRegion 已排好，前端按 regions 顺序渲染）。
 function regionCard(g, byId){
   const ms=g.machine_ids.map(id=>byId[id]).filter(Boolean);
+  // 区域标题行：国旗 + 服务商英文 · 地区中文，下一行地区英文。
+  // 服务商/地区自动识别默认优先，手动填写只是备用。
+  const title=(g.provider?esc(g.provider)+' · ':'')+esc(g.name);
+  const sub=[g.name_en,g.code].filter(Boolean).map(esc).join(' · ');
   return '<article class="region-card" data-region-key="'+esc(g.key)+'">'+
   '<div class="region-head"><div class="region-left"><span class="grip">⠿</span>'+flagSvg(g.country)+
-  '<div><div class="region-name">'+esc(g.name)+'</div>'+
-  (g.code?'<div class="region-code">'+esc(g.code)+'</div>':'')+'</div></div>'+
+  '<div><div class="region-name">'+title+'</div>'+
+  (sub?'<div class="region-code">'+sub+'</div>':'')+'</div></div>'+
   '<span class="region-count">'+ms.length+' 台</span></div>'+
-  ms.map(instanceRow).join('')+'</article>';
+  '<div class="region-machines'+(ms.length===2?' c2':ms.length===1?' c1':'')+'">'+
+  ms.map(instanceRow).join('')+'</div></article>';
 }
 function fmtNum(v,unit){return (v===null||v===undefined||v==='')?'待同步':(Math.round(Number(v)*10)/10+(unit||''))}
 function pctBar(pct,color){const w=Math.max(0,Math.min(100,Number(pct)||0));
@@ -401,7 +422,8 @@ function detailHtml(m){
   '<section class="card" style="margin-top:6px"><h2 style="display:flex;align-items:center;gap:8px">'+
   '<span class="dot'+(m.last_sync_at?'':' off')+'"></span>'+esc(m.name)+archBadge(m)+'</h2>'+
   '<div class="muted" style="display:flex;align-items:center;gap:6px">'+flagSvg(m.region_country||cm.effective_country||m.detected_country)+
-  '<span>'+esc(m.region_name||'未分区域')+(m.region_code?' '+esc(m.region_code):'')+' · '+
+  '<span>'+esc(((m.geo&&m.geo.provider)?m.geo.provider+' · ':'')+((m.geo&&m.geo.region_zh)||m.region_name||'未分区域')+
+  ((m.geo&&m.geo.region_en)?' / '+m.geo.region_en:'')+(m.region_code?' '+m.region_code:''))+' · '+
   (m.account_type==='upgraded'?'升级号':'免费号')+' · '+(m.last_sync_at?'在线（上次同步 '+esc(m.last_sync_at)+' 北京时间）':'尚未同步')+'</span></div>'+
   osLine(m)+
   '<div class="inst-meta">'+aliveMeta(m)+'<span>'+esc(m.data_as_of)+'</span>'+
@@ -447,6 +469,12 @@ function detailHtml(m){
   '<div class="row"><span>区域（首页分组）</span><span class="alive-edit">'+
     '<input type="text" data-region-input="'+m.id+'" value="'+esc(m.region_name||'')+'" placeholder="如 圣何塞">'+
     '<button class="ghost" data-region-save="'+m.id+'">保存</button></span></div>'+
+  '<div class="row"><span>服务商/地区（手动备用）</span><span class="muted">自动识别优先，自动查不到才用下面填的</span></div>'+
+  '<div class="row"><span class="alive-edit" style="flex-wrap:wrap">'+
+    '<input type="text" data-geo-input="provider_manual" value="'+esc((m.geo&&m.geo.provider_manual)||'')+'" placeholder="服务商备用，如 Oracle">'+
+    '<input type="text" data-geo-input="region_zh_manual" value="'+esc((m.geo&&m.geo.region_zh_manual)||'')+'" placeholder="地区中文备用，如 圣何塞">'+
+    '<input type="text" data-geo-input="region_en_manual" value="'+esc((m.geo&&m.geo.region_en_manual)||'')+'" placeholder="地区英文备用，如 San Jose">'+
+    '<button class="ghost" data-geo-save="'+m.id+'">保存备用</button></span></div>'+
   '<div class="row"><span>存活天数（手动改）</span><span class="alive-edit">'+
     '<input type="number" min="1" step="1" data-alive-input="'+m.id+'" value="'+(m.alive_days||1)+'">'+
     '<button class="ghost" data-alive-save="'+m.id+'">保存</button></span></div>'+
@@ -459,7 +487,7 @@ function openDetail(id){
   $('#machines').hidden=true;
   document.querySelectorAll('#app > section.card, #app > p, #sortbar').forEach(e=>e.hidden=true);
   $('#detail-back').onclick=closeDetail;
-  bindSwitches(); bindDeploy(); bindAliveSave(); bindCountry(); bindLang(); bindRegionSave();
+  bindSwitches(); bindDeploy(); bindAliveSave(); bindCountry(); bindLang(); bindRegionSave(); bindGeoSave();
   window.scrollTo(0,0);
 }
 function closeDetail(){
@@ -477,6 +505,15 @@ function bindRegionSave(){
   });
 }
 
+function bindGeoSave(){
+  document.querySelectorAll('[data-geo-save]').forEach(b=>b.onclick=async()=>{
+    const body={};
+    document.querySelectorAll('[data-geo-input]').forEach(i=>body[i.dataset.geoInput]=i.value.trim());
+    try{ await api('/api/machines/'+b.dataset.geoSave+'/settings',{method:'PATCH',body:JSON.stringify(body)});
+      toast('手动备用已保存（自动识别优先显示）'); closeDetail(); load(); }
+    catch(e){ toast('保存失败：'+e.message); }
+  });
+}
 function applyAppName(name){
   if(!name) return;
   document.title=name;

@@ -16,6 +16,7 @@ import {
   regionKeyOf, sanitizeRegionText, groupMachinesByRegion,
 } from './logic.js';
 import { panelHtml } from './ui.js';
+import { lookupIpGeo, geoView, geoNeedsLookup, cleanIp, cleanGeoText } from './ip-geo.js';
 import { AGENT_SCRIPT } from './agent-script.js';
 import { iconResponse } from './icons.js';
 
@@ -166,7 +167,11 @@ function machineView(m) {
     language_code: normalizeLanguage(m.language_code) || '',
     dev_projects: m.dev_projects || [],
     region_name: m.region_name || '', region_code: m.region_code || '',
-    region_country: m.region_country || '', region_key: regionKeyOf(m),
+    region_country: m.region_country || '',
+    // 服务商/地区：自动识别默认优先，手动只是备用（geoView 已合并）。
+    geo: geoView(m), geo_country: m.geo_country || '',
+    geo_checked_at: m.geo_checked_at || '',
+    region_key: regionKeyOf({ ...m, geo: geoView(m) }),
     recent_tasks: m.recent_tasks || [],
     cpu_percent: m.cpu_percent ?? null, mem_used_mb: m.mem_used_mb ?? null,
     disk_used_gb: m.disk_used_gb ?? null, disk_total_gb: m.disk_total_gb ?? null,
@@ -317,6 +322,14 @@ export default {
             || (!('country_check_ok' in b) && !!parseCountryInput(b.detected_country)),
         });
       }
+      // 服务商/地区自动识别（方案 B）：安装注册和点按钮重查时，
+      // 按这次同步的公网 IP 查一次；普通任务同步不查，只有自动
+      // 结果还为空时才借这次同步补查（不存明文 IP，只存结果）。
+      let geo = null;
+      const geoIp = cleanIp(b.public_ip) || cleanIp(req.headers.get('cf-connecting-ip'));
+      if (geoIp && (shouldCheckCountry || geoNeedsLookup(m))) {
+        geo = await lookupIpGeo(geoIp).catch(() => null);
+      }
       // 重查失败保留排队再试一次，第二次仍失败清除，避免无限循环。
       const recheckOutcome = countryRecheckOutcome({
         pending: m.country_recheck_pending, attempts: m.country_recheck_attempts,
@@ -337,6 +350,11 @@ export default {
         load_avg=COALESCE(?,load_avg), uptime_days=COALESCE(?,uptime_days),
         tasks_done_today=COALESCE(?,tasks_done_today),
         tasks_failed_today=COALESCE(?,tasks_failed_today),
+        provider_auto=COALESCE(?,provider_auto),
+        region_zh_auto=COALESCE(?,region_zh_auto),
+        region_en_auto=COALESCE(?,region_en_auto),
+        geo_country=COALESCE(?,geo_country),
+        geo_checked_at=COALESCE(?,geo_checked_at),
         last_sync_at=?, last_sync_event=?, syncs_today=?, syncs_day=?,
         config_pending=0, pending_since=NULL WHERE id=?`)
         .bind(arch, b.cpu_cores ?? m.cpu_cores, b.ram_mb ?? m.ram_mb,
@@ -347,6 +365,9 @@ export default {
           numOrNull(b.cpu_percent), numOrNull(b.mem_used_mb), numOrNull(b.disk_used_gb),
           numOrNull(b.disk_total_gb), numOrNull(b.load_avg), numOrNull(b.uptime_days),
           numOrNull(b.tasks_done_today), numOrNull(b.tasks_failed_today),
+          geo?.provider || null, geo?.city_zh || null, geo?.city_en || null,
+          geo?.country ? geo.country.toUpperCase() : null,
+          geo ? beijingString() : null,
           beijingString(), syncEvent,
           syncsToday + 1, day, m.id).run();
       const quota = await quotaState(env);
@@ -423,7 +444,7 @@ export default {
         'SELECT region_key FROM regions ORDER BY sort_order').all().catch(() => ({ results: [] }));
       const regionOrder = regionRows.map((r) => r.region_key);
       const regions = groupMachinesByRegion(views, regionOrder)
-        .map((g) => ({ key: g.key, name: g.name, code: g.code, country: g.country,
+        .map((g) => ({ key: g.key, provider: g.provider, name: g.name, name_en: g.name_en, code: g.code, country: g.country,
           machine_ids: g.machines.map((x) => x.id) }));
       return json({ app_name: await appName(env), machines: views, regions,
         region_order: regionOrder, quota: await quotaState(env),
@@ -543,6 +564,14 @@ export default {
       if (regionCountry !== undefined) {
         await env.DB.prepare('UPDATE machines SET region_country=? WHERE id=?')
           .bind(regionCountry, settings[1]).run();
+      }
+      // 服务商/地区手动备用值：自动识别默认优先显示，手动只在
+      // 自动失败/为空时才用；空字符串表示清除备用值。
+      for (const key of ['provider_manual', 'region_zh_manual', 'region_en_manual']) {
+        if (key in b) {
+          await env.DB.prepare(`UPDATE machines SET ${key}=? WHERE id=?`)
+            .bind(cleanGeoText(b[key], key === 'region_en_manual' ? 48 : 32) || null, settings[1]).run();
+        }
       }
       // 开关拨动自动保存（立即生效）：只接受已知开关字段，逐台独立更新。
       // 面板立即保存，机器在下次任务结束同步时收到，运行中任务不打断。

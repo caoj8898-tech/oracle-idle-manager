@@ -826,11 +826,31 @@ export function autoAssignProjects({ machineId, ramMb, language, count = 2, proj
 // 区域内不可手动排序，手动排序只调区域之间的顺序（长按区域卡片
 // 抖动拖动，照 vps-panel-cf 手感），区域顺序持久化。
 // 没填区域的机器归到兜底组「未分区域」，国旗用生效/识别国家。
+// 常见城市中英对照：手动填中文区域和自动识别英文城市归到同一组。
+const REGION_ZH_TO_EN = {
+  '圣何塞': 'san jose', '凤凰城': 'phoenix', '洛杉矶': 'los angeles',
+  '旧金山': 'san francisco', '西雅图': 'seattle', '达拉斯': 'dallas',
+  '芝加哥': 'chicago', '纽约': 'new york', '阿什本': 'ashburn',
+  '亚特兰大': 'atlanta', '东京': 'tokyo', '大阪': 'osaka', '首尔': 'seoul',
+  '新加坡': 'singapore', '香港': 'hong kong', '台北': 'taipei',
+  '悉尼': 'sydney', '伦敦': 'london', '法兰克福': 'frankfurt',
+  '阿姆斯特丹': 'amsterdam', '巴黎': 'paris', '多伦多': 'toronto',
+  '孟买': 'mumbai', '圣保罗': 'sao paulo', '约翰内斯堡': 'johannesburg',
+  '迪拜': 'dubai', '米兰': 'milan', '马德里': 'madrid', '斯德哥尔摩': 'stockholm',
+  '苏黎世': 'zurich',
+};
 export function regionKeyOf(m) {
   const code = String(m?.region_code || '').trim();
   if (code) return code;
+  // 自动识别地区优先决定分组；手动区域只是备用。
+  const en = String(m?.geo?.region_en_auto || m?.region_en_auto || '').trim().toLowerCase();
+  if (en) return en;
+  const zhAuto = String(m?.geo?.region_zh_auto || m?.region_zh_auto || '').trim();
+  if (zhAuto) return REGION_ZH_TO_EN[zhAuto] || zhAuto;
   const name = String(m?.region_name || '').trim();
-  if (name) return name;
+  if (name) return REGION_ZH_TO_EN[name] || name;
+  const enManual = String(m?.geo?.region_en_manual || m?.region_en_manual || '').trim().toLowerCase();
+  if (enManual) return enManual;
   return '__unassigned__';
 }
 export function sanitizeRegionText(v, maxLen = 40) {
@@ -850,9 +870,16 @@ export function groupMachinesByRegion(machines, regionOrder = []) {
     if (!groups.has(key)) {
       groups.set(key, {
         key,
-        name: String(m.region_name || '').trim() || (key === '__unassigned__' ? '未分区域' : key),
+        // 区域标题：服务商英文在标题行（Oracle · 圣何塞），实例行不重复。
+        // 自动识别默认优先，手动填写只是备用。
+        provider: String(m.geo?.provider || '').trim(),
+        name: String(m.geo?.region_zh || '').trim()
+          || String(m.region_name || '').trim()
+          || (key === '__unassigned__' ? '未分区域' : key),
+        name_en: String(m.geo?.region_en || '').trim(),
         code: String(m.region_code || '').trim(),
-        country: parseCountryInput(m.region_country)
+        country: parseCountryInput(m.geo_country)
+          || parseCountryInput(m.region_country)
           || parseCountryInput(m.country_match?.effective_country)
           || parseCountryInput(m.detected_country)
           || parseCountryInput(m.country_code) || '',
@@ -860,8 +887,13 @@ export function groupMachinesByRegion(machines, regionOrder = []) {
       });
     }
     const g = groups.get(key);
+    if (!g.provider) g.provider = String(m.geo?.provider || '').trim();
+    if (!g.name_en) g.name_en = String(m.geo?.region_en || '').trim();
+    if (g.name === '未分区域' && String(m.geo?.region_zh || '').trim())
+      g.name = String(m.geo.region_zh).trim();
     if (!g.country) {
-      g.country = parseCountryInput(m.region_country)
+      g.country = parseCountryInput(m.geo_country)
+        || parseCountryInput(m.region_country)
         || parseCountryInput(m.country_match?.effective_country)
         || parseCountryInput(m.detected_country)
         || parseCountryInput(m.country_code) || '';

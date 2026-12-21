@@ -23,6 +23,7 @@ import {
   regionKeyOf, groupMachinesByRegion,
 } from '../src/logic.js';
 import worker from '../src/worker.js';
+import { geoView, normalizeProvider, lookupIpGeo } from '../src/ip-geo.js';
 import { panelHtml } from '../src/ui.js';
 
 let passed = 0, failed = 0;
@@ -34,7 +35,7 @@ async function test(name, fn) {
 // ---- D1 适配层（prepare/bind/first/all/run 与 D1 同形）----
 function makeEnv() {
   const db = new DatabaseSync(':memory:');
-  for (const f of ['0001_schema.sql', '0002_quota.sql', '0003_event_sync.sql', '0004_timezone.sql', '0005_timezone_groups.sql', '0006_timezone_utc_only.sql', '0007_os_alive.sql', '0008_country_match.sql', '0009_ip_country_recheck.sql', '0010_country_recheck_button.sql', '0011_auto_projects_language.sql', '0012_machine_sort.sql', '0013_region_detail.sql']) {
+  for (const f of ['0001_schema.sql', '0002_quota.sql', '0003_event_sync.sql', '0004_timezone.sql', '0005_timezone_groups.sql', '0006_timezone_utc_only.sql', '0007_os_alive.sql', '0008_country_match.sql', '0009_ip_country_recheck.sql', '0010_country_recheck_button.sql', '0011_auto_projects_language.sql', '0012_machine_sort.sql', '0013_region_detail.sql', '0014_ip_geo.sql']) {
     db.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8'));
   }
   const DB = {
@@ -1300,7 +1301,7 @@ await test('主屏幕图标与 manifest：路由、PNG、名称、页面引用�
   const html = panelHtml();
   for (const needle of ['rel="apple-touch-icon"','/apple-touch-icon.png',
       'rel="manifest"','/manifest.webmanifest','rel="icon"','theme-color',
-      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.6'])
+      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.7'])
     assert.ok(html.includes(needle), '页面缺少 ' + needle);
 });
 
@@ -1320,7 +1321,7 @@ await test('区域分组：ARM 第一、AMD 按添加先后、无 ARM 时 AMD �
   assert.equal(g[2].name, '未分区域'); assert.equal(g[2].country, 'JP', '兜底组国旗用识别国家');
   const reordered = groupMachinesByRegion(ms, ['us-phoenix-1', 'us-sanjose-1']);
   assert.deepEqual(reordered.map((x) => x.key), ['us-phoenix-1', 'us-sanjose-1', '__unassigned__'], '区域顺序按持久化排序');
-  assert.equal(regionKeyOf({ region_name: '圣何塞' }), '圣何塞');
+  assert.equal(regionKeyOf({ region_name: '圣何塞' }), 'san jose', '手动中文区域归一到英文键，与自动识别同组');
   assert.equal(regionKeyOf({}), '__unassigned__');
 });
 await test('区域排序持久化 + 添加机器带区域 + 详情数据往返', async () => {
@@ -1390,9 +1391,81 @@ await test('首页区域分组与详情页界面：国旗、无 Oracle 标记、
   assert.ok(row.indexOf('∞ 无限期') >= 0 || row.includes('aliveMeta'), '无限期在存活天数前');
   const agent = readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8');
   assert.ok(agent.includes('detect_cpu_percent') && agent.includes('cpu_percent'), '小管家上报详情运行数据');
-  assert.ok(agent.includes('v1.0.6'));
+  assert.ok(agent.includes('v1.0.7'));
 });
 
+
+await test('服务商/地区自动识别：自动默认优先，手动只是备用', async () => {
+  assert.equal(normalizeProvider('AS31898 Oracle Cloud', ''), 'Oracle');
+  const both = geoView({ provider_auto: 'Oracle', region_zh_auto: '圣何塞',
+    region_en_auto: 'San Jose', provider_manual: '手动商',
+    region_zh_manual: '手动城', region_en_manual: 'Manual City' });
+  assert.equal(both.provider, 'Oracle', '自动服务商优先于手动');
+  assert.equal(both.region_zh, '圣何塞'); assert.equal(both.region_en, 'San Jose');
+  const manualOnly = geoView({ provider_manual: 'Oracle',
+    region_zh_manual: '凤凰城', region_en_manual: 'Phoenix' });
+  assert.equal(manualOnly.provider, 'Oracle', '自动为空才用手动备用');
+  assert.equal(manualOnly.region_zh, '凤凰城');
+  const fakeFetch = async (url) => ({ ok: true, json: async () =>
+    String(url).includes('ipwho.is')
+      ? { success: true, country_code: 'US', city: String(url).includes('zh-CN') ? '圣何塞' : 'San Jose',
+          connection: { org: 'AS31898 Oracle Cloud', isp: 'Oracle' } }
+      : { error: true } });
+  const r = await lookupIpGeo('203.0.113.10', fakeFetch);
+  assert.equal(r.provider, 'Oracle'); assert.equal(r.city_zh, '圣何塞');
+  assert.equal(r.city_en, 'San Jose'); assert.equal(r.country, 'us');
+  assert.equal(await lookupIpGeo('10.0.0.1', fakeFetch), null, '内网 IP 不查');
+});
+await test('自动地区决定分组，区域标题带服务商，手动备用往返', async () => {
+  const ms = [
+    { id: 'g1', arch: 'AMD', created_at: '2026-01-01',
+      geo: geoView({ provider_auto: 'Oracle', region_zh_auto: '圣何塞', region_en_auto: 'San Jose' }) },
+    { id: 'g2', arch: 'ARM', created_at: '2026-01-02', region_name: '圣何塞',
+      geo: geoView({}) },
+  ];
+  const g = groupMachinesByRegion(ms);
+  assert.equal(g.length, 1, '手动中文区域与自动英文城市归同一组');
+  assert.equal(g[0].provider, 'Oracle'); assert.equal(g[0].name, '圣何塞');
+  assert.equal(g[0].name_en, 'San Jose');
+  assert.deepEqual(g[0].machines.map((x) => x.id), ['g2', 'g1'], 'ARM 第一');
+  const env5 = makeEnv();
+  let r = await call(env5, '/api/login', post({ password: 'test-password' }));
+  const c5 = r.headers.get('set-cookie').split(';')[0];
+  r = await call(env5, '/api/machines', post({ name: '自动识别机', account_type: 'free' }, { cookie: c5 }));
+  const mm = await r.json();
+  const tok = mm.install_command.match(/--token (\S+)/)[1];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => ({ ok: true, json: async () =>
+    String(url).includes('ipwho.is')
+      ? { success: true, country_code: 'US', city: String(url).includes('zh-CN') ? '圣何塞' : 'San Jose',
+          connection: { org: 'AS31898 Oracle Cloud', isp: 'Oracle' } }
+      : { error: true } });
+  try {
+    r = await call(env5, '/api/agent/sync',
+      post({ event: 'install', arch: 'AMD', public_ip: '203.0.113.10',
+        detected_country: 'US', country_check_ok: true },
+        { authorization: `Bearer ${tok}` }));
+    assert.equal(r.status, 200);
+  } finally { globalThis.fetch = realFetch; }
+  let list = await (await call(env5, '/api/machines', { headers: { cookie: c5 } })).json();
+  assert.equal(list.regions[0].provider, 'Oracle', '区域标题服务商自动识别');
+  assert.equal(list.regions[0].name, '圣何塞');
+  assert.equal(list.regions[0].name_en, 'San Jose');
+  assert.equal(list.machines[0].geo.provider, 'Oracle');
+  assert.ok(!JSON.stringify(list).includes('203.0.113.10'), '不存/不回明文 IP');
+  r = await call(env5, `/api/machines/${mm.id}/settings`,
+    { method: 'PATCH', headers: { 'content-type': 'application/json', cookie: c5 },
+      body: JSON.stringify({ provider_manual: '手动商', region_zh_manual: '手动城' }) });
+  assert.equal(r.status, 200);
+  list = await (await call(env5, '/api/machines', { headers: { cookie: c5 } })).json();
+  assert.equal(list.machines[0].geo.provider, 'Oracle', '填了手动备用也不覆盖自动');
+  assert.equal(list.machines[0].geo.provider_manual, '手动商', '手动备用往返保存');
+  const html = panelHtml();
+  assert.ok(html.includes('region-machines'), '网页版区域一行往下排');
+  assert.ok(html.includes('data-geo-save'), '详情页可填手动备用');
+  const row = html.slice(html.indexOf('function instanceRow'), html.indexOf('function regionCard'));
+  assert.ok(!row.includes('geo.provider'), '实例行不重复服务商');
+});
 
 console.log(`\n结果：${passed} 通过，${failed} 失败`);
 process.exit(failed ? 1 : 0);
