@@ -169,7 +169,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.3</footer>
+<footer>Oracle实例闲置管家 v1.0.4</footer>
 <div class="toast" id="toast"></div>
 <script>
 const $=s=>document.querySelector(s);
@@ -307,13 +307,22 @@ function renderQuota(q){
   slider.value=q.manual_count; $('#manual-count-label').textContent=q.manual_count;
   slider.disabled=q.count_mode!=='manual';
   $('#manual-count-save').disabled=q.count_mode!=='manual';
-  const e=q.estimate,u=q.today_usage,c=q.calibration||{};
+  const e=q.estimate,u=q.today_usage,c=q.calibration||{},ab=q.account_budget||{};
+  const fmtN=n=>Number(n||0).toLocaleString('zh-CN');
+  const densityLabel={fine:'精细',balanced:'均衡',saver:'省额度'};
+  const rows=(ab.rows||[]).map(r=>r.label+'：请求 '+fmtN(r.caps.requests)+'（'+r.percent.requests+'%）· 读 '+fmtN(r.caps.reads)+'（'+r.percent.reads+'%）· 写 '+fmtN(r.caps.writes)+'（'+r.percent.writes+'%）').join('<br>');
+  const ep=ab.estimate_percent_of_account||{};
   $('#quota-info').innerHTML=
-    '实际 '+q.actual_count+' 台 · 按 '+q.effective_count+' 台算 · 节奏档位 '+q.pace_tier+'<br>'+
+    '实际 '+q.actual_count+' 台 · 按 '+q.effective_count+' 台算 · 节奏档位 '+q.pace_tier+'（全账号档位 '+(q.account_tier||0)+'）<br>'+
+    '你选的密度：'+(densityLabel[q.density]||q.density)+' · 实际生效：'+(densityLabel[q.effective_density]||q.effective_density)+(q.density_downgraded?'（已自动降档：'+esc(q.density_reason||'')+'）':'')+'<br>'+
     '同步详细程度 '+q.sync_detail+' · 每台每天约同步 '+q.syncs_per_machine_per_day+' 次（上限 '+q.max_syncs_per_machine_per_day+' 次）· 面板打开时刷新 '+fmtInterval(q.panel_refresh_sec)+'<br>'+
-    '预计每天请求约 '+e.requests+' 次 = 任务结束同步 '+q.breakdown.syncs+' + 打开面板 '+q.breakdown.panelOpens+' + 停留刷新 '+q.breakdown.refreshes+' + 杂项 '+q.breakdown.misc+'（上限 '+q.caps.requests+'）；D1 读 '+e.reads+' / '+q.caps.reads+'，写 '+e.writes+' / '+q.caps.writes+'<br>'+
+    '预计每天请求约 '+e.requests+' 次 = 任务结束同步 '+q.breakdown.syncs+' + 打开面板 '+q.breakdown.panelOpens+' + 停留刷新 '+q.breakdown.refreshes+' + 杂项 '+q.breakdown.misc+'（本面板上限 '+fmtN(q.caps.requests)+'）；D1 读 '+fmtN(e.reads)+' / '+fmtN(q.caps.reads)+'，写 '+fmtN(e.writes)+' / '+fmtN(q.caps.writes)+'<br>'+
+    '占全账号免费额度预计：请求 '+ep.requests+'% · 读 '+ep.reads+'% · 写 '+ep.writes+'%<br>'+
+    '<b>全账号共享预算（所有 CF 项目一起算）</b><br>'+rows+'<br>'+
+    '本面板 + vps-panel-cf 合并上限：请求 '+fmtN(ab.combined_caps&&ab.combined_caps.requests)+' / 100,000 · 读 '+fmtN(ab.combined_caps&&ab.combined_caps.reads)+' / 5,000,000 · 写 '+fmtN(ab.combined_caps&&ab.combined_caps.writes)+' / 100,000，仍给其他项目留余量；密度选多高都突破不了本面板硬上限。<br>'+
     '今天已用（本面板自计量）：请求 '+u.requests+'，读 '+u.reads+'，写 '+u.writes+'<br>'+
-    '全账号校准：'+(c.token_configured?(c.last_check?('上次检查 '+c.last_check+(c.error?'，失败：'+c.error:'')):'打开面板且距上次检查超过 6 小时才查一次'):'未设只读令牌，只靠自计量定档');
+    '全账号校准：'+(c.token_configured?(c.last_check?('上次检查 '+c.last_check+(c.error?'，失败：'+c.error+'，保持原档位':'；全账号节奏快时本面板先降密度让路')):'打开面板且距上次检查超过 6 小时才查一次；全账号节奏快时本面板先降密度让路')
+      :'未设只读令牌，看不到全账号用量，密度保守封顶均衡。想启用全账号校准：Cloudflare 后台 → 我的个人资料 → API 令牌 → 创建只读令牌（Account Analytics 只读），再到 Workers → oracle-idle-manager → 设置 → 变量和密钥，添加密钥 CF_ANALYTICS_TOKEN 并粘贴令牌。令牌只填在 Cloudflare 后台，不要发到聊天里。');
   scheduleRefresh(q.panel_refresh_sec);
 }
 async function patchSettings(body){

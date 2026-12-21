@@ -6,7 +6,7 @@ import {
   DEFAULT_APP_NAME, validateAppName,
   QUOTA_CAPS, normalizeDensity, normalizeCountMode, clampManualCount,
   effectiveMachineCount, estimateDailyUsage, paceTierForUsage, clampPaceTier,
-  beijingDayFraction, beijingDayKey, calibrationStale, applyCalibration, endpointCost,
+  beijingDayFraction, beijingDayKey, calibrationStale, applyCalibration, endpointCost, effectiveDensity,
   normalizeTimezone, timezoneLabel, taskWindowLabel,
   sanitizeOsText, aliveInfo, aliveBaseDateForDays,
   normalizeCountryMode, parseCountryInput, resolveCountry, detectedCountryUpdate, countryRecheckOutcome,
@@ -74,8 +74,12 @@ async function quotaState(env) {
   const density = normalizeDensity(settings.quota_density);
   const day = beijingDayKey();
   const paceTier = settings.pace_day === day ? clampPaceTier(settings.pace_tier) : 0;
+  const accountTier = settings.pace_day === day ? clampPaceTier(settings.calibration_tier) : 0;
+  const effDensity = effectiveDensity({
+    selected: density, tokenConfigured: !!env.CF_ANALYTICS_TOKEN, accountTier,
+  });
   const monitorOn = settings.monitor_master !== '0';
-  const plan = estimateDailyUsage({ effectiveCount, density, paceTier, monitorOn });
+  const plan = estimateDailyUsage({ effectiveCount, density: effDensity.effective, paceTier, monitorOn });
   const usage = await env.DB.prepare(
     'SELECT requests, reads, writes FROM quota_counter WHERE day=?'
   ).bind(day).first();
@@ -83,14 +87,16 @@ async function quotaState(env) {
   try { accountUsage = JSON.parse(settings.calibration_account_usage || 'null'); } catch { accountUsage = null; }
   return {
     actual_count: actualCount, count_mode: countMode, manual_count: manualCount,
-    effective_count: effectiveCount, density, pace_tier: paceTier, monitor_on: monitorOn,
+    effective_count: effectiveCount, density, effective_density: effDensity.effective,
+    density_downgraded: effDensity.downgraded, density_reason: effDensity.reason,
+    account_tier: accountTier, pace_tier: paceTier, monitor_on: monitorOn,
     sync_detail: plan.syncDetail,
     defer_nonurgent: plan.deferNonUrgent,
     syncs_per_machine_per_day: plan.syncsPerMachinePerDay,
     max_syncs_per_machine_per_day: plan.maxSyncsPerMachinePerDay,
     panel_refresh_sec: plan.panelRefreshSec,
     breakdown: plan.breakdown,
-    estimate: plan.estimate, budget: plan.budget, caps: plan.caps,
+    estimate: plan.estimate, budget: plan.budget, caps: plan.caps, account_budget: plan.account_budget,
     today_usage: {
       requests: Math.ceil(usage?.requests || 0),
       reads: Math.ceil(usage?.reads || 0),
@@ -348,7 +354,7 @@ export default {
           site_enabled: !!fresh.site_enabled, dev_enabled: !!fresh.dev_enabled,
           traffic_enabled: !!fresh.traffic_enabled, monitor_enabled: !!fresh.monitor_enabled,
           speed: speedProfile(m.account_type, arch || 'AMD'),
-          density: quota.density, sync_detail: quota.sync_detail,
+          density: quota.effective_density || quota.density, sync_detail: quota.sync_detail,
           defer_nonurgent: quota.defer_nonurgent, pace_tier: quota.pace_tier,
           max_syncs_per_day: quota.max_syncs_per_machine_per_day,
           recheck_country: !!fresh.country_recheck_pending,
@@ -612,6 +618,7 @@ async function maybeCalibrate(env) {
   if (result.ok) {
     await setSetting(env, 'calibration_account_usage', JSON.stringify(result.accountUsage));
     await setSetting(env, 'calibration_error', '');
+    await setSetting(env, 'calibration_tier', applied.tier);
     await setSetting(env, 'pace_tier', Math.max(prevTier, applied.tier));
     await setSetting(env, 'pace_day', day);
   } else {

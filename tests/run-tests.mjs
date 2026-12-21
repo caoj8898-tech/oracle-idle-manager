@@ -15,6 +15,7 @@ import {
   DEFAULT_APP_NAME, validateAppName,
   QUOTA_CAPS, ACCOUNT_FREE_QUOTA, effectiveMachineCount, clampManualCount,
   estimateDailyUsage, paceTierForUsage, calibrationStale, applyCalibration,
+  VPS_PANEL_CAPS, OTHER_PROJECT_HEADROOM, accountBudgetBreakdown, effectiveDensity,
   sanitizeOsText, aliveInfo, aliveBaseDateForDays,
   normalizeCountryMode, parseCountryInput, resolveCountry,
   parseProjectTags, recommendProjects, COUNTRY_PROFILES, detectedCountryUpdate, countryRecheckOutcome,
@@ -199,6 +200,30 @@ await test('本面板硬上限给其他项目留足余量', () => {
   assert.ok(70000 + QUOTA_CAPS.requests < ACCOUNT_FREE_QUOTA.requests);
   assert.ok(3500000 + QUOTA_CAPS.reads < ACCOUNT_FREE_QUOTA.reads);
   assert.ok(80000 + QUOTA_CAPS.writes < ACCOUNT_FREE_QUOTA.writes);
+});
+await test('全账号预算拆分：本面板+vps-panel-cf+其他项目余量=全账号额度', () => {
+  assert.deepEqual(VPS_PANEL_CAPS, { requests: 70000, reads: 3500000, writes: 80000 });
+  assert.deepEqual(OTHER_PROJECT_HEADROOM, { requests: 25000, reads: 1250000, writes: 12000 });
+  const ab = accountBudgetBreakdown({ requests: 100, reads: 1000, writes: 50 });
+  for (const k of ['requests','reads','writes']) {
+    assert.equal(ab.rows.reduce((a,r)=>a+r.caps[k],0), ACCOUNT_FREE_QUOTA[k]);
+    assert.ok(ab.combined_caps[k] < ACCOUNT_FREE_QUOTA[k]);
+  }
+  assert.equal(ab.within_combined_safe_budget, true);
+  assert.equal(ab.estimate_percent_of_account.requests, 0.1);
+  // 任何密度/台数估算都不能侵占其他项目余量
+  for (const n of [3,30]) for (const d of ['fine','balanced','saver']) {
+    const e = estimateDailyUsage({ effectiveCount:n, density:d });
+    assert.ok(e.estimate.requests + VPS_PANEL_CAPS.requests < ACCOUNT_FREE_QUOTA.requests);
+    assert.ok(e.account_budget.within_combined_safe_budget);
+  }
+});
+await test('生效密度让路：无令牌保守封顶，全账号节奏快先降本面板', () => {
+  assert.equal(effectiveDensity({selected:'fine',tokenConfigured:false}).effective,'balanced');
+  assert.equal(effectiveDensity({selected:'fine',tokenConfigured:true,accountTier:0}).effective,'fine');
+  assert.equal(effectiveDensity({selected:'fine',tokenConfigured:true,accountTier:1}).effective,'balanced');
+  assert.equal(effectiveDensity({selected:'balanced',tokenConfigured:true,accountTier:2}).effective,'saver');
+  assert.equal(effectiveDensity({selected:'saver',tokenConfigured:false}).effective,'saver');
 });
 await test('额度矩阵：3/10/12/20/30 台 x 三种密度都在硬上限内', () => {
   for (const n of [3, 10, 12, 20, 30]) {
@@ -470,8 +495,12 @@ await test('密度切换保存且同步详细程度随之变化', async () => {
   assert.equal(q.panel_refresh_sec, 0);
   q = (await (await patch({ quota_density: 'fine' })).json()).quota;
   assert.equal(q.density, 'fine');
-  assert.equal(q.sync_detail, 'full');
-  assert.ok(q.syncs_per_machine_per_day > 3);
+  // 没全账号只读令牌时保守封顶均衡，同步详细程度 summary
+  assert.equal(q.effective_density, 'balanced');
+  assert.equal(q.density_downgraded, true);
+  assert.equal(q.sync_detail, 'summary');
+  assert.ok(q.account_budget.within_combined_safe_budget);
+  assert.equal(q.account_budget.rows.length, 3);
   await patch({ quota_density: 'balanced' });
 });
 await test('任务总开关暂停：下次同步送达，暂停期间不派发命令', async () => {
@@ -1247,7 +1276,7 @@ await test('主屏幕图标与 manifest：路由、PNG、名称、页面引用�
   const html = panelHtml();
   for (const needle of ['rel="apple-touch-icon"','/apple-touch-icon.png',
       'rel="manifest"','/manifest.webmanifest','rel="icon"','theme-color',
-      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.3'])
+      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.4'])
     assert.ok(html.includes(needle), '页面缺少 ' + needle);
 });
 

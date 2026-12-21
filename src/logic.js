@@ -218,6 +218,63 @@ export function trafficProgress({ machineId, monthOutGB, now = new Date() }) {
 // 其他项目留 请求 2.5 万/读 125 万/写 1.2 万 余量。任何设置都不能突破。
 export const ACCOUNT_FREE_QUOTA = { requests: 100000, reads: 5000000, writes: 100000 };
 export const QUOTA_CAPS = { requests: 5000, reads: 250000, writes: 8000 };
+// 同账号其他项目一起算：vps-panel-cf 是大户，其硬上限写死在这里对照；
+// 本面板 + vps-panel-cf 之外，剩下的就是给其他所有项目的余量。
+// 任何密度选择都只能在本面板硬上限内，不能侵占这份余量。
+export const VPS_PANEL_CAPS = { requests: 70000, reads: 3500000, writes: 80000 };
+export const OTHER_PROJECT_HEADROOM = {
+  requests: ACCOUNT_FREE_QUOTA.requests - QUOTA_CAPS.requests - VPS_PANEL_CAPS.requests,
+  reads: ACCOUNT_FREE_QUOTA.reads - QUOTA_CAPS.reads - VPS_PANEL_CAPS.reads,
+  writes: ACCOUNT_FREE_QUOTA.writes - QUOTA_CAPS.writes - VPS_PANEL_CAPS.writes,
+};
+export function accountBudgetBreakdown(estimate = {}) {
+  const pct = (v, total) => Math.round((Number(v) || 0) / total * 1000) / 10;
+  const row = (key, label, caps) => ({
+    key, label, caps,
+    percent: {
+      requests: pct(caps.requests, ACCOUNT_FREE_QUOTA.requests),
+      reads: pct(caps.reads, ACCOUNT_FREE_QUOTA.reads),
+      writes: pct(caps.writes, ACCOUNT_FREE_QUOTA.writes),
+    },
+  });
+  return {
+    account: ACCOUNT_FREE_QUOTA,
+    rows: [
+      row('this_panel', '本面板硬上限', QUOTA_CAPS),
+      row('vps_panel_cf', 'vps-panel-cf 硬上限', VPS_PANEL_CAPS),
+      row('other_projects', '其他项目余量', OTHER_PROJECT_HEADROOM),
+    ],
+    combined_caps: {
+      requests: QUOTA_CAPS.requests + VPS_PANEL_CAPS.requests,
+      reads: QUOTA_CAPS.reads + VPS_PANEL_CAPS.reads,
+      writes: QUOTA_CAPS.writes + VPS_PANEL_CAPS.writes,
+    },
+    estimate_percent_of_account: {
+      requests: pct(estimate.requests, ACCOUNT_FREE_QUOTA.requests),
+      reads: pct(estimate.reads, ACCOUNT_FREE_QUOTA.reads),
+      writes: pct(estimate.writes, ACCOUNT_FREE_QUOTA.writes),
+    },
+    // 密度再高，本面板预算也封顶在 QUOTA_CAPS，合并后仍低于全账号额度。
+    within_combined_safe_budget:
+      QUOTA_CAPS.requests + VPS_PANEL_CAPS.requests < ACCOUNT_FREE_QUOTA.requests &&
+      QUOTA_CAPS.reads + VPS_PANEL_CAPS.reads < ACCOUNT_FREE_QUOTA.reads &&
+      QUOTA_CAPS.writes + VPS_PANEL_CAPS.writes < ACCOUNT_FREE_QUOTA.writes,
+  };
+}
+// 生效密度：用户选的密度先让路给全账号。
+// 没只读令牌看不到全账号用量时保守封顶到均衡；有令牌且全账号
+// 节奏档位升高时，本面板先降密度（精细→均衡→省额度），不跟其他项目抢。
+export function effectiveDensity({ selected = 'balanced', tokenConfigured = false, accountTier = 0 } = {}) {
+  const sel = normalizeDensity(selected);
+  const tier = clampPaceTier(accountTier);
+  let eff = sel, reason = '按你选的密度';
+  if (!tokenConfigured && sel === 'fine') {
+    eff = 'balanced'; reason = '未设全账号只读令牌，保守封顶均衡';
+  }
+  if (tier >= 2) { eff = 'saver'; reason = '全账号用量节奏快，本面板先降到省额度让路'; }
+  else if (tier === 1 && eff === 'fine') { eff = 'balanced'; reason = '全账号用量节奏偏快，本面板先降到均衡让路'; }
+  return { selected: sel, effective: eff, downgraded: eff !== sel, reason, account_tier: tier, token_configured: !!tokenConfigured };
+}
 export const DEFAULT_DAILY_REQUEST_CAP = QUOTA_CAPS.requests;
 export function clampDailyCap(requested) {
   const n = Number(requested);
@@ -335,6 +392,7 @@ export function estimateDailyUsage({ effectiveCount, density = 'balanced', paceT
     maxSyncsPerMachinePerDay: MAX_SYNCS_PER_MACHINE_PER_DAY,
     panelRefreshSec,
     budget, caps: QUOTA_CAPS,
+    account_budget: accountBudgetBreakdown({ requests: Math.ceil(requests), reads: Math.ceil(reads), writes: Math.ceil(writes) }),
     estimate: { requests: Math.ceil(requests), reads: Math.ceil(reads), writes: Math.ceil(writes) },
     breakdown: { syncs, panelOpens: A.panelOpensPerDay, refreshes, misc: A.miscRequests },
   };
@@ -358,7 +416,7 @@ export function applyCalibration(prevTier, result, now = new Date()) {
     used: result.accountUsage, caps: ACCOUNT_FREE_QUOTA,
     elapsedFraction: beijingDayFraction(now),
   });
-  return { tier, applied: true, reason: '按全账号用量定档' };
+  return { tier, applied: true, reason: tier > 0 ? '全账号节奏偏快，本面板先降密度让路' : '全账号节奏正常' };
 }
 
 // 单次接口的自计量成本估算（请求恒为 1，读/写按路径估）。

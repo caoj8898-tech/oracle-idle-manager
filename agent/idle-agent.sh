@@ -9,7 +9,7 @@
 # 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
 set -u
 
-VERSION="v1.0.3"
+VERSION="v1.0.4"
 INSTALL_DIR="/opt/idle-agent"
 CONF="$INSTALL_DIR/agent.conf"
 CACHE="$INSTALL_DIR/config.cache"      # 上次同步拿到的配置，本地任务照它跑
