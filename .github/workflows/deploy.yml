@@ -1,0 +1,85 @@
+# 推送到 main 自动部署到 Cloudflare（自动升级，不用手动跑 wrangler）。
+# 需要仓库 Secrets（Settings → Secrets and variables → Actions）:
+#   CLOUDFLARE_API_TOKEN   Cloudflare API Token，权限：
+#                          Account / Workers Scripts / Edit
+#                          Account / D1 / Edit
+#                          Zone / Workers Routes / Edit（只选面板域名所在 Zone）
+#                          Zone / DNS / Edit（只选面板域名所在 Zone，绑自定义域名用）
+#   CLOUDFLARE_ACCOUNT_ID  Cloudflare 账号 ID
+#   PANEL_DOMAIN           面板域名，如 panel.example.com（不要带 https://）
+#   PANEL_PASSWORD         可选：面板登录密码；填了会自动写入 Worker 密钥，
+#                          不填则部署后在 Cloudflare 后台自己设置。
+# D1 数据库 oracle-idle-manager 不存在时自动创建，database_id 部署时
+# 临时注入 wrangler.toml，不进仓库；仓库里只有占位符和假域名。
+# 缺任何一个必填 Secret 时明确报错停下。
+name: deploy
+on:
+  push:
+    branches: [main]
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      PANEL_DOMAIN: ${{ secrets.PANEL_DOMAIN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: test
+        run: node tests/run-tests.mjs
+      - name: check secrets
+        run: |
+          missing=""
+          [ -z "$CLOUDFLARE_API_TOKEN" ] && missing="$missing CLOUDFLARE_API_TOKEN"
+          [ -z "$CLOUDFLARE_ACCOUNT_ID" ] && missing="$missing CLOUDFLARE_ACCOUNT_ID"
+          [ -z "$PANEL_DOMAIN" ] && missing="$missing PANEL_DOMAIN"
+          if [ -n "$missing" ]; then
+            echo "::error::缺少仓库 Secret:$missing。请在仓库 Settings → Secrets and variables → Actions 里补齐（CLOUDFLARE_API_TOKEN、CLOUDFLARE_ACCOUNT_ID、PANEL_DOMAIN，可选 PANEL_PASSWORD）再重新运行。"
+            exit 1
+          fi
+          case "$PANEL_DOMAIN" in
+            *://*|*/*|*" "*)
+              echo "::error::PANEL_DOMAIN 格式不对，应只填域名本身，如 panel.example.com，不要带 https:// 或路径。"
+              exit 1
+              ;;
+          esac
+      - name: ensure D1 database and inject config
+        run: |
+          DB_ID=$(npx -y wrangler@4 d1 list --json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const a=JSON.parse(s);const db=a.find(x=>x.name==='oracle-idle-manager');console.log(db?db.uuid:'')})")
+          if [ -z "$DB_ID" ]; then
+            echo "D1 数据库不存在，正在创建 oracle-idle-manager ..."
+            npx -y wrangler@4 d1 create oracle-idle-manager
+            DB_ID=$(npx -y wrangler@4 d1 list --json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const a=JSON.parse(s);const db=a.find(x=>x.name==='oracle-idle-manager');console.log(db?db.uuid:'')})")
+          fi
+          if [ -z "$DB_ID" ]; then
+            echo "::error::D1 数据库创建/查询失败，请检查 CLOUDFLARE_API_TOKEN 的 D1 权限。"
+            exit 1
+          fi
+          sed -i "s/00000000-0000-0000-0000-000000000000/$DB_ID/" wrangler.toml
+          sed -i "/^workers_dev = true/a routes = [{ pattern = \"$PANEL_DOMAIN\", custom_domain = true }]" wrangler.toml
+          if grep -q "00000000-0000-0000-0000-000000000000" wrangler.toml; then
+            echo "::error::database_id 占位符没替换成功。"
+            exit 1
+          fi
+          if ! grep -q "^routes = " wrangler.toml; then
+            echo "::error::routes 没注入成功，请检查 PANEL_DOMAIN Secret。"
+            exit 1
+          fi
+          echo "已注入 database_id 和面板域名（真实值不打印）。"
+      - name: migrate D1
+        run: npx -y wrangler@4 d1 migrations apply oracle-idle-manager --remote
+      - name: deploy
+        run: npx -y wrangler@4 deploy
+      - name: set panel password secret if provided
+        env:
+          PANEL_PASSWORD: ${{ secrets.PANEL_PASSWORD }}
+        run: |
+          if [ -n "$PANEL_PASSWORD" ]; then
+            printf '%s' "$PANEL_PASSWORD" | npx -y wrangler@4 secret put PANEL_PASSWORD
+            echo "PANEL_PASSWORD 已写入 Worker 密钥。"
+          else
+            echo "未提供 PANEL_PASSWORD Secret，跳过；请在 Cloudflare 后台给 Worker 设置 PANEL_PASSWORD 密钥后再登录面板。"
+          fi
