@@ -287,8 +287,18 @@ export default {
       // 送上来的任务结果逐条落库（本地队列合并后可能有多条）。
       for (const r of Array.isArray(b.task_results) ? b.task_results.slice(0, 20) : []) {
         if (!r || !r.id) continue;
+        const task = await env.DB.prepare('SELECT type FROM tasks WHERE id=? AND machine_id=?')
+          .bind(String(r.id), m.id).first();
+        if (!task) continue;
         await env.DB.prepare('UPDATE tasks SET status=?, result=?, updated_at=? WHERE id=? AND machine_id=?')
-          .bind(r.ok ? 'done' : 'failed', String(r.result || ''), nowIso(), String(r.id), m.id).run();
+          .bind(r.ok ? 'done' : 'failed', String(r.result || '').slice(0, 500), nowIso(), String(r.id), m.id).run();
+        if (task.type === 'site_deploy') {
+          const reported = sanitizeOsText(r.site_status, 120);
+          const status = reported || (r.ok ? '已布置'
+            : '布置失败：' + (sanitizeOsText(r.result, 80) || '小管家未说明原因'));
+          await env.DB.prepare('UPDATE machines SET site_status=? WHERE id=?').bind(status, m.id).run();
+          m.site_status = status;
+        }
       }
       const osPretty = sanitizeOsText(b.os_pretty);
       // 公网 IP 国家：只在安装时识别一次；换 IP 后由 Alex 点面板
@@ -376,7 +386,7 @@ export default {
       let commands = [];
       if (quota.monitor_on) {
         const { results } = await env.DB.prepare(
-          "SELECT * FROM tasks WHERE machine_id=? AND status='pending' ORDER BY created_at LIMIT 5"
+          "SELECT * FROM tasks WHERE machine_id=? AND status IN ('pending','dispatched') ORDER BY created_at LIMIT 5"
         ).bind(m.id).all();
         commands = results;
         for (const t of commands) {
@@ -386,7 +396,7 @@ export default {
       }
       const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
       return json({
-        ok: true, paused: !quota.monitor_on, commands,
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.11',
         config: {
           timezone: normalizeTimezone(fresh.timezone),
           timer_calendar: timerCalendarLines(fresh.timezone),
@@ -429,7 +439,7 @@ export default {
       // 上次检查超过 6 小时且设了只读令牌才查，没令牌不外呼。
       await maybeCalibrate(env);
       const { results } = await env.DB.prepare(
-        `SELECT m.*, (SELECT COUNT(*) FROM tasks t WHERE t.machine_id=m.id AND t.status='pending')
+        `SELECT m.*, (SELECT COUNT(*) FROM tasks t WHERE t.machine_id=m.id AND t.status IN ('pending','dispatched'))
            AS pending_count FROM machines m ORDER BY m.sort_order, m.created_at`).all();
       const views = [];
       for (const m of results) {
@@ -657,7 +667,7 @@ export default {
             language: resolveLanguage({ languageCode: dm?.language_code, countryMatch: match }).language, style_label: match.style_label,
             country: match.effective_country }),
           nowIso(), nowIso()).run();
-      await env.DB.prepare("UPDATE machines SET site_template=?, site_title=?, site_domain=?, site_status='布置排队中', config_pending=1, pending_since=? WHERE id=?")
+      await env.DB.prepare("UPDATE machines SET site_template=?, site_title=?, site_domain=?, site_status='布置排队中（等待小管家同步）', config_pending=1, pending_since=? WHERE id=?")
         .bind(template, String(b.title || 'My Site'), String(b.domain || ''), beijingString(), deploy[1]).run();
       return json({ ok: true, task_id: id });
     }

@@ -232,7 +232,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.10</footer>
+<footer>Oracle实例闲置管家 v1.0.11</footer>
 <div class="modal-mask" id="delete-mask"><div class="modal" role="alertdialog" aria-modal="true">
   <h3>删除这台机器？</h3>
   <div class="muted" id="delete-text"></div>
@@ -396,7 +396,7 @@ function instanceRow(m){
   osLine(m)+
   '<div class="slimline"><span class="k">今日出站 '+(m.today_up_gb||0)+' GB</span>'+
   '<span>本月 '+m.progress.usedGB+' / '+m.progress.targetGB+' GB</span></div>'+
-  '<div class="slimline"><span class="k">'+esc(m.site_status||'网站待布置')+
+  '<div class="slimline"><span class="k">'+esc((m.site_status==='布置排队中'?'布置排队中（等待小管家同步）':m.site_status)||'网站待布置')+
   (m.current_task?' · '+esc(m.current_task):(m.dev_status?' · '+esc(m.dev_status):''))+'</span></div>'+
   '<div class="inst-meta">'+aliveMeta(m)+
   '<span>'+(m.last_sync_at?'上次同步 '+esc(m.last_sync_at):'尚未同步')+'</span></div></div>';

@@ -9,8 +9,9 @@
 # 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
 set -u
 
-VERSION="v1.0.10"
-INSTALL_DIR="/opt/idle-agent"
+VERSION="v1.0.11"
+INSTALL_DIR="${IDLE_AGENT_DIR:-/opt/idle-agent}"
+SITE_DIR="$INSTALL_DIR/site"
 CONF="$INSTALL_DIR/agent.conf"
 CACHE="$INSTALL_DIR/config.cache"      # 上次同步拿到的配置，本地任务照它跑
 QUEUE="$INSTALL_DIR/result-queue.jsonl"
@@ -227,9 +228,12 @@ EOF
   case "$resp" in
     *'"paused":true'*) echo "面板已暂停：本地不再开始新任务，恢复后在下一次同步时自动继续。" ;;
   esac
-  case "$resp" in
-    *'"commands":[{'}*) echo "收到面板排队命令（骨架：正式执行逻辑待下一版，见 run_task）。" ;;
-  esac
+  maybe_self_upgrade "$resp" || true
+  if execute_commands "$resp"; then
+    echo "排队命令已执行，现在补报一次结果给面板。"
+    sync_once manual || true
+    return 0
+  fi
   # 面板排队了重查且这次还没查：现在查一次并补报结果。
   # 这次已经查过还排队，说明查询失败、面板保留再试一次，
   # 等下一次普通同步，不在这里循环补报。
@@ -241,6 +245,110 @@ EOF
         ;;
     esac
   fi
+}
+
+
+# ---------- 网站布置（真实执行，不再只记录命令）----------
+html_escape() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g'; }
+port_free() { # port_free 端口
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import socket,sys; s=socket.socket();
+try: s.bind(("0.0.0.0",int(sys.argv[1])))
+except OSError: sys.exit(1)' "$1" 2>/dev/null
+  elif command -v ss >/dev/null 2>&1; then ! ss -ltn 2>/dev/null | grep -q ":$1 "
+  else return 1; fi
+}
+# deploy_site 模板 标题 语言 -> 输出状态文字，成功返回0
+deploy_site() {
+  local template="${1:-极简博客}" title="${2:-My Site}" lang="${3:-en-US}"
+  mkdir -p "$SITE_DIR" 2>/dev/null || { echo "布置失败：无法创建网站目录 $SITE_DIR"; return 1; }
+  local etitle etemplate
+  etitle="$(html_escape "$title")"; etemplate="$(html_escape "$template")"
+  cat > "$SITE_DIR/index.html" <<EOF
+<!DOCTYPE html>
+<html lang="$(html_escape "$lang")"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>$etitle</title>
+<style>body{font-family:-apple-system,'Segoe UI',sans-serif;margin:0;color:#1d1d1f;background:#f5f5f7}
+main{max-width:720px;margin:0 auto;padding:64px 24px}h1{font-size:40px}
+.card{background:#fff;border-radius:18px;padding:28px;box-shadow:0 4px 24px rgba(0,0,0,.06)}
+.meta{color:#6e6e73}</style></head>
+<body><main><div class="card"><h1>$etitle</h1>
+<p class="meta">$etemplate</p><p>Welcome.</p></div></main></body></html>
+EOF
+  [ -s "$SITE_DIR/index.html" ] || { echo "布置失败：网站文件写入失败"; return 1; }
+  # 轻量静态服务：root 且 80 空闲用 80，否则 8080；无 systemd/python3 时只落文件并说明
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "已布置（文件已生成，未启动服务：本机没有 python3）"; return 0; fi
+  if ! command -v systemctl >/dev/null 2>&1 || [ "$(id -u)" != "0" ]; then
+    echo "已布置（文件已生成，未启动服务：无 systemd 或非 root 运行）"; return 0; fi
+  local port=8080
+  if [ -n "${IDLE_SITE_PORT:-}" ]; then port="$IDLE_SITE_PORT"
+  elif port_free 80; then port=80
+  elif ! port_free 8080; then echo "已布置（文件已生成，未启动服务：80 和 8080 端口都被占用）"; return 0; fi
+  local py; py="$(command -v python3)"
+  cat > /etc/systemd/system/idle-site.service <<EOF
+[Unit]
+Description=Oracle idle manager static site
+After=network.target
+[Service]
+ExecStart=$py -m http.server $port --directory $SITE_DIR
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload 2>/dev/null || true
+  if ! systemctl enable --now idle-site.service >/dev/null 2>&1; then
+    echo "已布置（文件已生成，服务启动失败：systemctl enable idle-site 失败）"; return 0; fi
+  if curl -fsS --max-time 3 --retry 5 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$port/" >/dev/null 2>&1; then
+    echo "已布置（端口 $port，健康检查通过）"; return 0; fi
+  echo "已布置（文件已生成，服务已启动但健康检查未通过：127.0.0.1:$port 无响应）"; return 0
+}
+# 解析同步回送的 commands，逐条执行 site_deploy，结果进队列待补报
+execute_commands() { # execute_commands 响应JSON -> 有结果进队列返回0
+  local resp="$1" lines
+  case "$resp" in *'"commands"'*'"site_deploy"'*) ;; *) return 1 ;; esac
+  if command -v python3 >/dev/null 2>&1; then
+    lines="$(printf '%s' "$resp" | python3 -c '
+import json,sys
+try: d=json.load(sys.stdin)
+except Exception: sys.exit(0)
+for c in d.get("commands") or []:
+    if c.get("type")!="site_deploy": continue
+    try: p=json.loads(c.get("payload") or "{}")
+    except Exception: p={}
+    print("\t".join([str(c.get("id","")),str(p.get("template","")),str(p.get("title","")),str(p.get("language","en-US"))]))
+' 2>/dev/null)"
+  else
+    lines="$(printf '%s' "$resp" | grep -o '"id":"[^"]*"' | head -1 | sed 's/"id":"//;s/"$//')	极简博客	My Site	en-US"
+  fi
+  [ -n "$lines" ] || return 1
+  local id template title lang status ok
+  while IFS="$(printf '\t')" read -r id template title lang; do
+    [ -n "$id" ] || continue
+    echo "执行网站布置：模板 ${template:-极简博客}，标题 ${title:-My Site}，语言 ${lang:-en-US}"
+    if status="$(deploy_site "$template" "$title" "$lang")"; then ok=true; else ok=false; fi
+    queue_result "{\"id\":\"$(json_escape "$id")\",\"ok\":$ok,\"result\":\"$(json_escape "$status")\",\"site_status\":\"$(json_escape "$status")\"}"
+    echo "$status"
+  done <<EOF
+$lines
+EOF
+  return 0
+}
+# 面板版本比本机新：下载新版小管家校验后替换并重新同步一次（防循环标记）
+maybe_self_upgrade() { # maybe_self_upgrade 响应JSON
+  [ -n "${IDLE_AGENT_UPGRADED:-}" ] && return 1
+  local remote
+  remote="$(printf '%s' "$1" | sed -n 's/.*"agent_version":"\([^"]*\)".*/\1/p' | head -1)"
+  [ -n "$remote" ] && [ "$remote" != "$VERSION" ] || return 1
+  load_conf; [ -n "$PANEL_URL" ] || return 1
+  local tmp="$INSTALL_DIR/idle-agent.sh.new"
+  curl -fsSL --max-time 30 "$PANEL_URL/agent/idle-agent.sh" -o "$tmp" 2>/dev/null || return 1
+  bash -n "$tmp" 2>/dev/null && grep -q "VERSION=\"$remote\"" "$tmp" || { rm -f "$tmp"; return 1; }
+  cp "$INSTALL_DIR/idle-agent.sh" "$INSTALL_DIR/idle-agent.sh.bak" 2>/dev/null || true
+  mv "$tmp" "$INSTALL_DIR/idle-agent.sh"; chmod +x "$INSTALL_DIR/idle-agent.sh"
+  echo "小管家已自动升级 $VERSION -> $remote，重新同步一次执行排队命令。"
+  IDLE_AGENT_UPGRADED=1 exec "$INSTALL_DIR/idle-agent.sh" sync
 }
 
 # 把面板回送的配置存进缓存，本地定时任务照缓存跑，不用问面板。
@@ -309,7 +417,9 @@ run_dev_projects() {
 run_task() {
   local type="$1"
   case "$type" in
-    site_check)  echo "网站自检（骨架：正式逻辑待下一版）" ;;
+    site_check)
+      if [ -s "$SITE_DIR/index.html" ]; then echo "网站自检：文件存在 $SITE_DIR/index.html"
+      else echo "网站自检：还没布置（无 index.html）"; return 1; fi ;;
     dev_build)   run_dev_projects ;;
     traffic_job) echo "真实备份/同步任务（骨架：待下一版）" ;;
     *) echo "未知任务类型，拒绝执行：$type"; return 1 ;;
@@ -403,8 +513,8 @@ uninstall_all() {
   printf '确认卸载？输入 yes 继续：'
   read -r ans
   [ "$ans" = "yes" ] || { echo "已取消"; return 0; }
-  systemctl disable --now idle-agent.timer 2>/dev/null || true
-  rm -f /etc/systemd/system/idle-agent.service /etc/systemd/system/idle-agent.timer
+  systemctl disable --now idle-agent.timer idle-site.service 2>/dev/null || true
+  rm -f /etc/systemd/system/idle-agent.service /etc/systemd/system/idle-agent.timer /etc/systemd/system/idle-site.service
   systemctl daemon-reload 2>/dev/null || true
   rm -rf "$INSTALL_DIR"
   echo "已卸载。"
