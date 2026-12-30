@@ -396,7 +396,7 @@ export default {
       }
       const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.12',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.13',
         config: {
           timezone: normalizeTimezone(fresh.timezone),
           timer_calendar: timerCalendarLines(fresh.timezone),
@@ -456,7 +456,7 @@ export default {
       const regions = groupMachinesByRegion(views, regionOrder)
         .map((g) => ({ key: g.key, provider: g.provider, name: g.name, name_en: g.name_en, code: g.code, country: g.country,
           machine_ids: g.machines.map((x) => x.id) }));
-      return json({ app_name: await appName(env), machines: views, regions,
+      return json({ version: 'v1.0.13', app_name: await appName(env), machines: views, regions,
         region_order: regionOrder, quota: await quotaState(env),
         languages: LANGUAGES });
     }

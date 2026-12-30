@@ -124,9 +124,17 @@ export function panelHtml() {
   .stat .val{font-size:19px;font-weight:700;margin-top:2px}
   .stat .val small{font-size:12px;color:var(--muted);font-weight:400}
   footer{text-align:center;color:var(--muted);font-size:12px;padding:0 16px 28px}
+  @media (max-width:520px){html,body{overscroll-behavior-y:none}}
+  #ptr{position:fixed;left:50%;top:6px;transform:translate(-50%,-56px);z-index:200;display:flex;align-items:center;gap:7px;background:rgba(255,255,255,.94);border:1px solid #d7e0ea;color:#3a7cc0;font-size:13px;border-radius:999px;padding:6px 14px;box-shadow:0 4px 16px rgba(20,40,70,.14);pointer-events:none;transition:transform .18s ease}
+  #ptr .spin{width:14px;height:14px;border-radius:50%;border:2px solid #c9d8e6;border-top-color:#0a84ff;display:none}
+  #ptr.busy .spin{display:block;animation:ptrspin .7s linear infinite}
+  @keyframes ptrspin{to{transform:rotate(360deg)}}
+  body.dark #ptr{background:rgba(44,44,46,.94);border-color:#48484a;color:#5ac8fa}
+  body.dark #ptr .spin{border-color:#48484a;border-top-color:#5ac8fa}
 </style>
 </head>
 <body>
+<div id="ptr"><span class="spin"></span><span id="ptrTxt">下拉刷新</span></div>
 <header>
   <div class="head-row">
     <div>
@@ -232,7 +240,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.12</footer>
+<footer>Oracle实例闲置管家 v1.0.13</footer>
 <div class="modal-mask" id="delete-mask"><div class="modal" role="alertdialog" aria-modal="true">
   <h3>删除这台机器？</h3>
   <div class="muted" id="delete-text"></div>
@@ -685,7 +693,7 @@ function bindDeploy(){
     }catch(e){ b.disabled=false; b.textContent=label; toast('布置排队失败：'+e.message); }
   });
 }
-$('#refresh-btn').onclick=()=>load();
+$('#refresh-btn').onclick=()=>ptrRefresh();
 $('#login-btn').onclick=async()=>{
   try{ await api('/api/login',{method:'POST',body:JSON.stringify({password:$('#login-password').value})}); load(); }
   catch(e){ toast('登录失败'); }
@@ -721,6 +729,81 @@ $('#manual-count-save').onclick=async()=>{
   try{ await patchSettings({quota_manual_count:Number($('#manual-count').value)}); toast('台数已保存'); }
   catch(e){ toast('保存失败：'+e.message); }
 };
+
+// 手机下拉刷新（照 vps-panel-cf）：仅首页顶部纵向下拉超阈值触发；
+// 弹出层打开/排序拖动/横滑时不触发。松开后查 /api/machines 版本号，
+// 有新版整页加载新版（不用退出重进），无新版只刷新数据。
+// 桌面手动刷新走同一逻辑；版本变化时顶部胶囊提示约 2.5 秒。
+const PANEL_VERSION='v1.0.13';
+var ptrEl=document.getElementById('ptr'),ptrTxt=document.getElementById('ptrTxt');
+var ptrOn=false,ptrBusy=false,ptrY0=0,ptrX0=0,ptrDy=0,ptrVerTimer=0;
+function ptrHide(){ptrEl.style.transform='translate(-50%,-56px)';ptrEl.classList.remove('busy')}
+function ptrShowVersion(txt){
+  ptrTxt.textContent=txt;ptrEl.classList.remove('busy');
+  ptrEl.style.transform='translate(-50%,10px)';
+  clearTimeout(ptrVerTimer);
+  ptrVerTimer=setTimeout(function(){ptrBusy=false;ptrHide()},2500);
+}
+function ptrVerNum(v){var m=/^v(\d+)\.(\d+)\.(\d+)$/.exec(v||'');return m?Number(m[1])*1000000+Number(m[2])*1000+Number(m[3]):0}
+function ptrVersionMsg(pull,lastVer,ver,width,now){
+  if((pull&&pull.v&&pull.v!==ver)||(lastVer&&ptrVerNum(ver)>ptrVerNum(lastVer)))return '已更新到 '+ver;
+  if(width<=520&&pull&&now-pull.t<60000)return '已是最新 '+ver;
+  return null;
+}
+try{
+  var ptrPullRaw=localStorage.getItem('idlePtrPull');var ptrPull=null;
+  if(ptrPullRaw){localStorage.removeItem('idlePtrPull');try{ptrPull=JSON.parse(ptrPullRaw)}catch(e){}}
+  var ptrLastVer=localStorage.getItem('idlePanelLastVersion');
+  localStorage.setItem('idlePanelLastVersion',PANEL_VERSION);
+  var ptrMsg=ptrVersionMsg(ptrPull,ptrLastVer,PANEL_VERSION,window.innerWidth,Date.now());
+  if(ptrMsg)ptrShowVersion(ptrMsg);
+}catch(e){}
+function ptrAllowed(){
+  return window.innerWidth<=520&&!$('#app').hidden&&!$('#home-view').hidden&&
+    $('#detail').hidden&&$('#settings-view').hidden&&$('#login-card').hidden&&
+    !editMode&&!dragEl&&window.scrollY<=0&&
+    $('#sheet-mask').style.display!=='block'&&$('#delete-mask').style.display!=='flex';
+}
+function ptrRefresh(){
+  if(ptrBusy)return;ptrBusy=true;
+  try{localStorage.setItem('idlePtrPull',JSON.stringify({v:PANEL_VERSION,t:Date.now()}))}catch(e){}
+  ptrTxt.textContent='刷新中…';ptrEl.classList.add('busy');
+  ptrEl.style.transform='translate(-50%,10px)';
+  fetch('/api/machines',{cache:'no-store',headers:{'content-type':'application/json'}})
+    .then(function(r){return r.json()}).then(function(d){
+      if(d.version&&d.version!==PANEL_VERSION){
+        try{localStorage.setItem('idlePtrPull',JSON.stringify({v:PANEL_VERSION,to:d.version,t:Date.now()}))}catch(e){}
+        location.reload();return;
+      }
+      try{localStorage.removeItem('idlePtrPull')}catch(e){}
+      ptrShowVersion('已是最新 '+PANEL_VERSION);
+      load();
+    }).catch(function(){
+      try{localStorage.removeItem('idlePtrPull')}catch(e){}
+      ptrShowVersion('当前版本 '+PANEL_VERSION);
+      load();
+    });
+}
+document.addEventListener('touchstart',function(e){
+  ptrOn=!ptrBusy&&e.touches.length===1&&ptrAllowed();
+  if(ptrOn){clearTimeout(ptrVerTimer);ptrDy=0;ptrY0=e.touches[0].clientY;ptrX0=e.touches[0].clientX}
+},{passive:true});
+document.addEventListener('touchmove',function(e){
+  if(!ptrOn||e.touches.length!==1)return;
+  var dy=e.touches[0].clientY-ptrY0,dx=e.touches[0].clientX-ptrX0;
+  if(Math.abs(dx)>24&&Math.abs(dx)>Math.abs(dy)){ptrOn=false;ptrHide();return}
+  if(dy<=0){ptrDy=0;ptrHide();return}
+  ptrDy=dy;
+  if(dy>8)e.preventDefault();
+  ptrTxt.textContent=dy>70?'松开刷新':'下拉刷新';
+  ptrEl.style.transform='translate(-50%,'+Math.min(dy*0.55,58)+'px)';
+},{passive:false});
+document.addEventListener('touchend',function(){
+  if(!ptrOn)return;ptrOn=false;
+  if(ptrDy<=70){ptrHide();return}
+  ptrRefresh();
+},{passive:true});
+
 load();
 // 区域卡片手动排序（区域内顺序固定，只排区域之间）：照 vps-panel-cf 手感——单指/鼠标左键长按 550ms
 // 进入排序并直接拖动；排序中拖动调整、松手自动保存；排序中轻点任意

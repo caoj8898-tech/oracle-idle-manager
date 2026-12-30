@@ -366,7 +366,7 @@ await test('一台机器的开关不影响另一台', async () => {
   const a = machines.find((m) => m.id === machineA);
   const b = machines.find((m) => m.id === machineB);
   assert.equal(a.traffic_enabled, 1);
-  assert.equal(b.traffic_enabled, 1); // v1.0.12 流量任务默认开
+  assert.equal(b.traffic_enabled, 1); // v1.0.13 流量任务默认开
   assert.equal(b.dev_enabled, 1);
   assert.ok(a.progress.targetGB >= 500 && a.progress.targetGB <= 1000);
 });
@@ -415,7 +415,7 @@ await test('配置待下发：改开关/布置网站先排队，下次同步送�
   // 旧小管家丢命令：下次同步重发同一条（幂等），不再永久排队
   const j2 = await (await syncA()).json();
   assert.equal(j2.commands.length, 1); assert.equal(j2.commands[0].id, j.commands[0].id);
-  assert.equal(j2.agent_version, 'v1.0.12');
+  assert.equal(j2.agent_version, 'v1.0.13');
   // 下一次同步把命令执行结果送回来 -> 状态变已布置，不再排队
   r = await syncA({ task_results: [{ id: j.commands[0].id, ok: true,
     result: '已布置（端口 80，健康检查通过）', site_status: '已布置（端口 80，健康检查通过）' }] });
@@ -1318,7 +1318,7 @@ await test('主屏幕图标与 manifest：路由、PNG、名称、页面引用�
   const html = panelHtml();
   for (const needle of ['rel="apple-touch-icon"','/apple-touch-icon.png',
       'rel="manifest"','/manifest.webmanifest','rel="icon"','theme-color',
-      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.12'])
+      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.13'])
     assert.ok(html.includes(needle), '页面缺少 ' + needle);
 });
 
@@ -1408,7 +1408,7 @@ await test('首页区域分组与详情页界面：国旗、无 Oracle 标记、
   assert.ok(row.indexOf('∞ 无限期') >= 0 || row.includes('aliveMeta'), '无限期在存活天数前');
   const agent = readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8');
   assert.ok(agent.includes('detect_cpu_percent') && agent.includes('cpu_percent'), '小管家上报详情运行数据');
-  assert.ok(agent.includes('v1.0.12'));
+  assert.ok(agent.includes('v1.0.13'));
 });
 
 
@@ -1531,7 +1531,7 @@ await test('删除确认弹窗：显示机器名，取消不调用接口，确�
   const html = panelHtml();
   for (const k of ['删除这台机器', 'data-delete-machine', 'id="delete-mask"',
     'id="delete-cancel"', 'id="delete-confirm"', '确认删除', "method:'DELETE'",
-    'button.danger', '#ff3b30', 'v1.0.12'])
+    'button.danger', '#ff3b30', 'v1.0.13'])
     assert.ok(html.includes(k), '界面缺少 ' + k);
   // 删除按钮在详情页最底部（开关卡片之后）
   const detail = html.slice(html.indexOf('function detailHtml'), html.indexOf('function openDetail'));
@@ -1599,6 +1599,19 @@ await test('网卡真实流量差分：基线/增量/重启归零/UTC月重置�
   for (const k of ['/proc/net/dev', 'net-counters.state', 'run_traffic_job', 'TRAFFIC_ENABLED=1'])
     assert.ok(AGENT_SCRIPT.includes(k), '小管家缺少 ' + k);
   assert.ok(!AGENT_SCRIPT.includes('net_totals_gb() { echo "0 0 0"; }'), '流量不能再写死 0');
+});
+
+await test('下拉刷新照 vpscf：胶囊/阈值/版本对比/桌面手动刷新同逻辑', async () => {
+  const html = panelHtml();
+  for (const k of ['id="ptr"', 'id="ptrTxt"', '#ptr{position:fixed', 'overscroll-behavior-y:none',
+    "dy>70?'松开刷新':'下拉刷新'", 'Math.min(dy*0.55,58)', 'ptrDy<=70',
+    "fetch('/api/machines',{cache:'no-store'", 'location.reload()',
+    "'已更新到 '+ver", "'已是最新 '+PANEL_VERSION", '},2500)',
+    "window.innerWidth<=520", '!editMode&&!dragEl', "window.scrollY<=0",
+    "$('#refresh-btn').onclick=()=>ptrRefresh()", 'idlePanelLastVersion'])
+    assert.ok(html.includes(k), '下拉刷新缺少 ' + k);
+  const list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
+  assert.equal(list.version, 'v1.0.13', '/api/machines 要回版本号供下拉对比');
 });
 
 console.log(`\n结果：${passed} 通过，${failed} 失败`);
