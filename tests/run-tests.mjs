@@ -366,7 +366,7 @@ await test('一台机器的开关不影响另一台', async () => {
   const a = machines.find((m) => m.id === machineA);
   const b = machines.find((m) => m.id === machineB);
   assert.equal(a.traffic_enabled, 1);
-  assert.equal(b.traffic_enabled, 1); // v1.0.14 流量任务默认开
+  assert.equal(b.traffic_enabled, 1); // v1.0.15 流量任务默认开
   assert.equal(b.dev_enabled, 1);
   assert.ok(a.progress.targetGB >= 500 && a.progress.targetGB <= 1000);
 });
@@ -415,7 +415,7 @@ await test('配置待下发：改开关/布置网站先排队，下次同步送�
   // 旧小管家丢命令：下次同步重发同一条（幂等），不再永久排队
   const j2 = await (await syncA()).json();
   assert.equal(j2.commands.length, 1); assert.equal(j2.commands[0].id, j.commands[0].id);
-  assert.equal(j2.agent_version, 'v1.0.14');
+  assert.equal(j2.agent_version, 'v1.0.15');
   // 下一次同步把命令执行结果送回来 -> 状态变已布置，不再排队
   r = await syncA({ task_results: [{ id: j.commands[0].id, ok: true,
     result: '已布置（端口 80，健康检查通过）', site_status: '已布置（端口 80，健康检查通过）' }] });
@@ -1318,7 +1318,7 @@ await test('主屏幕图标与 manifest：路由、PNG、名称、页面引用�
   const html = panelHtml();
   for (const needle of ['rel="apple-touch-icon"','/apple-touch-icon.png',
       'rel="manifest"','/manifest.webmanifest','rel="icon"','theme-color',
-      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.14'])
+      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.15'])
     assert.ok(html.includes(needle), '页面缺少 ' + needle);
 });
 
@@ -1408,7 +1408,7 @@ await test('首页区域分组与详情页界面：国旗、无 Oracle 标记、
   assert.ok(row.indexOf('∞ 无限期') >= 0 || row.includes('aliveMeta'), '无限期在存活天数前');
   const agent = readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8');
   assert.ok(agent.includes('detect_cpu_percent') && agent.includes('cpu_percent'), '小管家上报详情运行数据');
-  assert.ok(agent.includes('v1.0.14'));
+  assert.ok(agent.includes('v1.0.15'));
 });
 
 
@@ -1531,7 +1531,7 @@ await test('删除确认弹窗：显示机器名，取消不调用接口，确�
   const html = panelHtml();
   for (const k of ['删除这台机器', 'data-delete-machine', 'id="delete-mask"',
     'id="delete-cancel"', 'id="delete-confirm"', '确认删除', "method:'DELETE'",
-    'button.danger', '#ff3b30', 'v1.0.14'])
+    'button.danger', '#ff3b30', 'v1.0.15'])
     assert.ok(html.includes(k), '界面缺少 ' + k);
   // 删除按钮在详情页最底部（开关卡片之后）
   const detail = html.slice(html.indexOf('function detailHtml'), html.indexOf('function openDetail'));
@@ -1611,10 +1611,10 @@ await test('下拉刷新照 vpscf：胶囊/阈值/版本对比/桌面手动刷�
     "$('#refresh-btn').onclick=()=>ptrRefresh()", 'idlePanelLastVersion'])
     assert.ok(html.includes(k), '下拉刷新缺少 ' + k);
   const list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
-  assert.equal(list.version, 'v1.0.14', '/api/machines 要回版本号供下拉对比');
+  assert.equal(list.version, 'v1.0.15', '/api/machines 要回版本号供下拉对比');
 });
 
-await test('v1.0.14 去重/中文任务/打开网站入口/立即布置/toast不重叠/下次同步说明', async () => {
+await test('v1.0.15 去重/中文任务/打开网站入口/立即布置/toast不重叠/下次同步说明', async () => {
   const html = panelHtml();
   for (const k of ['布置网站','已下发','打开网站↗','布置后这里出现打开入口','siteEntry',
     '立即布置','/opt/idle-agent/idle-agent.sh sync','复制命令','面板不能主动唤醒机器',
@@ -1642,6 +1642,27 @@ await test('v1.0.14 去重/中文任务/打开网站入口/立即布置/toast不
   assert.equal(m.site_url, 'http://203.0.113.9:8080/'); assert.equal(m.site_port, 8080);
   const { AGENT_SCRIPT } = await import('../src/agent-script.js');
   assert.ok(AGENT_SCRIPT.includes('site_url') && AGENT_SCRIPT.includes('site_port'));
+});
+
+
+await test('一键/立即布置都带真实机器id请求（dataset.deployNow回归）', async () => {
+  const html = panelHtml();
+  const bind = html.slice(html.indexOf('function bindDeploy'), html.indexOf("$('#refresh-btn')"));
+  const calls = [];
+  const mk = (dataset, attrs) => ({ dataset, disabled:false, textContent:'x', hasAttribute:(a)=>attrs.includes(a), onclick:null });
+  const b1 = mk({deploy:'m-real-1'}, ['data-deploy']);
+  const b2 = mk({deployNow:'m-real-1'}, ['data-deploy-now']);
+  const box = { hidden:true };
+  const document = { querySelectorAll:(sel)=> sel.includes('data-copy') ? [] : [b1,b2],
+    querySelector:(sel)=> sel.includes('deploy-now-box') ? box : { textContent:'' } };
+  const window = { __machines:[{id:'m-real-1'}] };
+  const api = async (url) => { calls.push(url); return {}; };
+  const toast = () => {}; const load = () => {};
+  eval(bind + '; bindDeploy();');
+  await b1.onclick(); await b2.onclick();
+  assert.deepEqual(calls, ['/api/machines/m-real-1/site/deploy','/api/machines/m-real-1/site/deploy']);
+  assert.equal(box.hidden, false);
+  assert.ok(!html.includes('machine not found'));
 });
 
 console.log(`\n结果：${passed} 通过，${failed} 失败`);

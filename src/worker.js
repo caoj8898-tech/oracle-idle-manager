@@ -406,7 +406,7 @@ export default {
       }
       const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.14',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.15',
         config: {
           timezone: normalizeTimezone(fresh.timezone),
           timer_calendar: timerCalendarLines(fresh.timezone),
@@ -466,7 +466,7 @@ export default {
       const regions = groupMachinesByRegion(views, regionOrder)
         .map((g) => ({ key: g.key, provider: g.provider, name: g.name, name_en: g.name_en, code: g.code, country: g.country,
           machine_ids: g.machines.map((x) => x.id) }));
-      return json({ version: 'v1.0.14', app_name: await appName(env), machines: views, regions,
+      return json({ version: 'v1.0.15', app_name: await appName(env), machines: views, regions,
         region_order: regionOrder, quota: await quotaState(env),
         languages: LANGUAGES });
     }
@@ -547,7 +547,7 @@ export default {
     const del = path.match(/^\/api\/machines\/([\w-]+)$/);
     if (del && req.method === 'DELETE') {
       const m = await env.DB.prepare('SELECT id, name FROM machines WHERE id=?').bind(del[1]).first();
-      if (!m) return json({ error: 'machine not found' }, 404);
+      if (!m) return json({ error: '机器不存在，请刷新页面再试' }, 404);
       await env.DB.prepare('DELETE FROM tasks WHERE machine_id=?').bind(del[1]).run();
       await env.DB.prepare('DELETE FROM machine_projects WHERE machine_id=?').bind(del[1]).run();
       await env.DB.prepare('DELETE FROM machines WHERE id=?').bind(del[1]).run();
@@ -559,7 +559,7 @@ export default {
     const recheck = path.match(/^\/api\/machines\/([\w-]+)\/country\/recheck$/);
     if (recheck && req.method === 'POST') {
       const m = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(recheck[1]).first();
-      if (!m) return json({ error: 'machine not found' }, 404);
+      if (!m) return json({ error: '机器不存在，请刷新页面再试' }, 404);
       await env.DB.prepare(
         'UPDATE machines SET country_recheck_pending=1, country_recheck_attempts=0, config_pending=1, pending_since=? WHERE id=?'
       ).bind(beijingString(), recheck[1]).run();
@@ -645,7 +645,7 @@ export default {
       }
       if ('speed_cap_mbps' in b) {
         const m = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(settings[1]).first();
-        if (!m) return json({ error: 'machine not found' }, 404);
+        if (!m) return json({ error: '机器不存在，请刷新页面再试' }, 404);
         const cap = clampSpeedCap(m.account_type, m.arch || 'AMD', b.speed_cap_mbps);
         await env.DB.prepare('UPDATE machines SET speed_cap_mbps=? WHERE id=?').bind(cap, settings[1]).run();
       }
@@ -653,7 +653,7 @@ export default {
       await env.DB.prepare('UPDATE machines SET config_pending=1, pending_since=? WHERE id=?')
         .bind(beijingString(), settings[1]).run();
       const m = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(settings[1]).first();
-      if (!m) return json({ error: 'machine not found' }, 404);
+      if (!m) return json({ error: '机器不存在，请刷新页面再试' }, 404);
       return json({ ok: true, machine: machineView(m), pending_sync: true });
     }
     const deploy = path.match(/^\/api\/machines\/([\w-]+)\/site\/deploy$/);
@@ -662,7 +662,7 @@ export default {
       // 模板没指定时按该机国家匹配推荐的第一套；语言/风格随任务下发，
       // 内容仍是 Alex 自己的真实内容，未确定国家就是通用英文。
       const dm = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(deploy[1]).first();
-      if (!dm) return json({ error: 'machine not found' }, 404);
+      if (!dm) return json({ error: '机器不存在，请刷新页面再试' }, 404);
       const existing = await env.DB.prepare(
         "SELECT id FROM tasks WHERE machine_id=? AND type='site_deploy' AND status IN ('pending','dispatched') ORDER BY created_at DESC LIMIT 1"
       ).bind(deploy[1]).first();
@@ -711,7 +711,7 @@ export default {
     const assign = path.match(/^\/api\/machines\/([\w-]+)\/dev\/assign$/);
     if (assign && req.method === 'POST') {
       const m = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(assign[1]).first();
-      if (!m) return json({ error: 'machine not found' }, 404);
+      if (!m) return json({ error: '机器不存在，请刷新页面再试' }, 404);
       const projects = await ensureAutoProjects(env, m);
       return json({ ok: true, auto: true, projects });
     }

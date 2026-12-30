@@ -241,7 +241,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.14</footer>
+<footer>Oracle实例闲置管家 v1.0.15</footer>
 <div class="modal-mask" id="delete-mask"><div class="modal" role="alertdialog" aria-modal="true">
   <h3>删除这台机器？</h3>
   <div class="muted" id="delete-text"></div>
@@ -695,10 +695,11 @@ function bindDeploy(){
     const label=b.textContent; b.disabled=true; b.textContent='正在排队…';
     toast('正在排队布置网站…');
     const st=document.querySelector('[data-site-status]');
-    try{ await api('/api/machines/'+b.dataset.deploy+'/site/deploy',{method:'POST',body:JSON.stringify({template:'极简博客',title:'My Site'})});
+    const mid=b.dataset.deploy||b.dataset.deployNow;
+    try{ await api('/api/machines/'+mid+'/site/deploy',{method:'POST',body:JSON.stringify({template:'极简博客',title:'My Site'})});
       b.textContent='已排队，等待小管家同步';
       if(st) st.textContent='布置排队中（等待小管家同步）';
-      const m=(window.__machines||[]).find(x=>x.id===b.dataset.deploy);
+      const m=(window.__machines||[]).find(x=>x.id===mid);
       if(m) m.site_status='布置排队中（等待小管家同步）';
       const now=b.hasAttribute('data-deploy-now');
       if(now){ const box=document.querySelector('[data-deploy-now-box]'); if(box) box.hidden=false;
@@ -753,7 +754,7 @@ $('#manual-count-save').onclick=async()=>{
 // 弹出层打开/排序拖动/横滑时不触发。松开后查 /api/machines 版本号，
 // 有新版整页加载新版（不用退出重进），无新版只刷新数据。
 // 桌面手动刷新走同一逻辑；版本变化时顶部胶囊提示约 2.5 秒。
-const PANEL_VERSION='v1.0.14';
+const PANEL_VERSION='v1.0.15';
 var ptrEl=document.getElementById('ptr'),ptrTxt=document.getElementById('ptrTxt');
 
 // 左边缘右滑返回（照 vps-panel-cf）：详情/设置页 1:1 跟手、首页视差
