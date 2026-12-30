@@ -201,6 +201,10 @@ export function panelHtml() {
       <p class="muted">不用你填任何东西：令牌自动用部署时已有的 Cloudflare 令牌，域名自动从面板地址推导。布置网站时面板自动建隧道和子域名，小管家主动连出，打开网站入口就是 https 地址，不用去甲骨文安全列表放行端口。</p>
       <p class="muted" id="tunnel-auto-state">自动获取状态：打开面板后显示</p>
       <p><button class="ghost" id="tunnel-test">测试隧道连接</button></p>
+      <label>机器超过多少天没同步就自动清理隧道和域名（防回收后堆积，默认 7 天）</label>
+      <input type="number" id="tunnel-stale-days" min="1" max="90" value="7">
+      <p><button class="ghost" id="tunnel-stale-save">保存清理天数</button></p>
+      <p class="muted">只在打开面板时检查，不发定时请求；清理后机器记录保留，机器回来同步会自动重建隧道。删机器也会自动清理。</p>
       <p class="muted" id="tunnel-test-result"></p>
       <details><summary class="muted">备用手动覆盖（一般不用填）</summary>
       <label>Cloudflare API 令牌（备用）</label>
@@ -756,6 +760,10 @@ $('#tunnel-test').onclick=async()=>{
     cf_tunnel_token:$('#tunnel-token').value.trim(), cf_tunnel_domain:$('#tunnel-domain').value.trim()})});
     out.textContent='✅ '+r.note+'（区域 '+r.zone+'）'; }
   catch(e){ out.textContent='❌ '+e.message+'。多半是部署令牌少了 Cloudflare Tunnel 权限，到 Cloudflare 后台给那个令牌加 Account → Cloudflare Tunnel → Edit 后重新部署即可，不用在这里填。'; }
+};
+$('#tunnel-stale-save').onclick=async()=>{
+  try{ await api('/api/settings',{method:'PATCH',body:JSON.stringify({tunnel_stale_days:Number($('#tunnel-stale-days').value)})});
+    toast('清理天数已保存'); }catch(e){ toast('保存失败：'+e.message); }
 };
 $('#tunnel-save').onclick=async()=>{
   try{ const r=await api('/api/settings',{method:'PATCH',body:JSON.stringify({

@@ -1879,5 +1879,47 @@ await test('v1.0.18 隧道全自动零输入：部署密钥令牌+面板域名�
 });
 
 
+await test('隧道防堆积：超7天未同步打开面板自动清理，回来同步自动重建', async () => {
+  const calls = []; const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opt = {}) => {
+    const u = String(url); calls.push((opt.method || 'GET') + ' ' + u);
+    const ok = (result) => new Response(JSON.stringify({ success: true, result }), { headers: { 'content-type': 'application/json' } });
+    if (u.includes('/zones?name=panel.example.com')) return ok([]);
+    if (u.includes('/zones?name=example.com')) return ok([{ id: 'zone1', name: 'example.com', account: { id: 'acct1' } }]);
+    if (u.includes('/cfd_tunnel?')) return ok([]);
+    if (u.endsWith('/cfd_tunnel') && opt.method === 'POST') return ok({ id: 'tun9' });
+    if (u.includes('/dns_records?')) return ok([]);
+    if (u.includes('/dns_records') && opt.method === 'POST') return ok({ id: 'dns9' });
+    if (u.includes('/token')) return ok('tok9');
+    return ok({});
+  };
+  try {
+    const env = makeEnv(); env.CF_TUNNEL_TOKEN = 'x';
+    let r = await call(env, '/api/login', post({ password: 'test-password' }));
+    const c = r.headers.get('set-cookie').split(';')[0];
+    const mk = await (await call(env, '/api/machines', post({ name: 'Stale-1', account_type: 'free' }, { cookie: c }))).json();
+    await call(env, `/api/machines/${mk.id}/site/deploy`, post({ template: '极简博客', title: 'My Site' }, { cookie: c }));
+    const tok = mk.install_command.match(/--token (\S+)/)[1];
+    await call(env, '/api/agent/sync', post({ event: 'manual', agent_version: 'v1.0.18' }, { authorization: `Bearer ${tok}` }));
+    // 模拟 8 天没同步，打开面板触发清理
+    const old = new Date(Date.now() - 8 * 86400e3 + 8 * 3600e3).toISOString().slice(0, 19).replace('T', ' ');
+    await env.DB.prepare('UPDATE machines SET last_sync_at=? WHERE id=?').bind(old, mk.id).run();
+    calls.length = 0;
+    const list = await (await call(env, '/api/machines', { headers: { cookie: c } })).json();
+    const m = list.machines.find((x) => x.id === mk.id);
+    assert.ok(m, '机器记录保留');
+    assert.equal(m.tunnel_hostname, '');
+    assert.match(m.site_status, /隧道已自动清理（机器长期未同步）/);
+    assert.ok(calls.some((x) => x.startsWith('DELETE') && x.includes('/cfd_tunnel/tun9')));
+    assert.ok(calls.some((x) => x.startsWith('DELETE') && x.includes('/dns_records/dns9')));
+    // 机器回来同步：自动重建隧道并下发布置
+    const j = await (await call(env, '/api/agent/sync', post({ event: 'manual', agent_version: 'v1.0.18' }, { authorization: `Bearer ${tok}` }))).json();
+    const cmd = j.commands.find((x) => x.type === 'site_deploy');
+    assert.ok(cmd, '回来同步应自动重新布置');
+    assert.equal(JSON.parse(cmd.payload).tunnel_token, 'tok9');
+  } finally { globalThis.fetch = realFetch; }
+});
+
+
 console.log(`\n结果：${passed} 通过，${failed} 失败`);
 process.exit(failed ? 1 : 0);

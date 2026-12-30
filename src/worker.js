@@ -236,6 +236,28 @@ async function tunnelConfig(env, hostname = '') {
     domainSource: settings.cf_tunnel_domain ? 'manual' : (hostname || env.PANEL_DOMAIN ? 'auto' : ''),
   };
 }
+// 机器长期未同步（默认 7 天，设置可改）：打开面板时顺手清理它
+// 的隧道和 DNS，防甲骨文回收机器后隧道/域名堆积。无定时请求，
+// 只在打开面板这一刻查；机器记录保留，回来同步自动重建。
+async function cleanupStaleTunnels(env, hostname) {
+  const settings = await allSettings(env);
+  const days = Math.min(90, Math.max(1, Number(settings.tunnel_stale_days) || 7));
+  const { results } = await env.DB.prepare(
+    "SELECT * FROM machines WHERE tunnel_id IS NOT NULL AND tunnel_id<>''").all();
+  const stale = results.filter((m) => {
+    if (!m.last_sync_at) return false;
+    const t = Date.parse(String(m.last_sync_at).replace(' ', 'T') + '+08:00');
+    return Number.isFinite(t) && Date.now() - t > days * 86400e3;
+  });
+  if (!stale.length) return;
+  const tc = await tunnelConfig(env, hostname);
+  for (const m of stale) {
+    if (tc.token && tc.domain) await cleanupTunnel({ ...tc, machine: m });
+    await env.DB.prepare(`UPDATE machines SET tunnel_id=NULL, tunnel_hostname=NULL,
+      tunnel_dns_id=NULL, site_status='隧道已自动清理（机器长期未同步）', site_url='' WHERE id=?`)
+      .bind(m.id).run();
+  }
+}
 async function appName(env) {
   return (await allSettings(env)).app_name;
 }
@@ -450,6 +472,33 @@ export default {
       }
       // 暂停状态也在这次同步送达：小管家收到后不再开始新任务，
       // 暂停期间不派发排队命令（命令留着，恢复后下次同步再送）。
+      // 隧道曾被自动清理的机器又同步了：自动重建隧道并重新布置。
+      {
+        const cur2 = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
+        if (quota.monitor_on && cur2.site_enabled && !cur2.tunnel_id
+          && String(cur2.site_status || '').includes('隧道已自动清理')) {
+          const tc2 = await tunnelConfig(env, url.hostname);
+          let tunnel2 = null, note2 = '';
+          const port2 = tunnelPortFor(m.id);
+          if (tc2.token && tc2.domain) {
+            try { tunnel2 = await provisionTunnel({ ...tc2, machine: cur2, port: port2 });
+              await env.DB.prepare('UPDATE machines SET tunnel_id=?, tunnel_hostname=?, tunnel_dns_id=?, site_port=? WHERE id=?')
+                .bind(tunnel2.tunnelId, tunnel2.hostname, tunnel2.dnsId, port2, m.id).run();
+            } catch (e) { note2 = '隧道重建失败（' + String(e.message || e).slice(0, 80) + '），已走端口模式'; }
+          }
+          const existing2 = await env.DB.prepare(
+            "SELECT id FROM tasks WHERE machine_id=? AND type='site_deploy' AND status IN ('pending','dispatched') LIMIT 1").bind(m.id).first();
+          if (!existing2) {
+            await env.DB.prepare('INSERT INTO tasks(id, machine_id, type, payload, created_at, updated_at) VALUES(?,?,?,?,?,?)')
+              .bind(uid(), m.id, 'site_deploy', JSON.stringify({
+                template: cur2.site_template || '极简博客', title: cur2.site_title || 'My Site',
+                language: 'en-US', site_port: port2,
+                tunnel_token: tunnel2?.tunnelToken || '', tunnel_hostname: tunnel2?.hostname || '',
+                tunnel_note: note2, auto_redeploy: true }), nowIso(), nowIso()).run();
+            await env.DB.prepare("UPDATE machines SET site_status='布置排队中（等待小管家同步）' WHERE id=?").bind(m.id).run();
+          }
+        }
+      }
       let commands = [];
       if (quota.monitor_on) {
         const { results } = await env.DB.prepare(
@@ -505,6 +554,7 @@ export default {
       // 打开面板才同步最新数据：读 D1 快照；全账号校准也只在这里做，
       // 上次检查超过 6 小时且设了只读令牌才查，没令牌不外呼。
       await maybeCalibrate(env);
+      await cleanupStaleTunnels(env, url.hostname).catch(() => {});
       const { results } = await env.DB.prepare(
         `SELECT m.*, (SELECT COUNT(*) FROM tasks t WHERE t.machine_id=m.id AND t.status IN ('pending','dispatched'))
            AS pending_count FROM machines m ORDER BY m.sort_order, m.created_at`).all();
@@ -823,6 +873,11 @@ export default {
       if ('quota_density' in b) await setSetting(env, 'quota_density', normalizeDensity(b.quota_density));
       if ('monitor_master' in b) await setSetting(env, 'monitor_master', b.monitor_master ? '1' : '0');
       // 隧道令牌/域名：文字输入点保存；令牌只存服务端，回前端只报已保存。
+      if ('tunnel_stale_days' in b) {
+        const d = Number(b.tunnel_stale_days);
+        if (!Number.isInteger(d) || d < 1 || d > 90) return json({ error: '清理天数填 1~90 的整数' }, 400);
+        await setSetting(env, 'tunnel_stale_days', d);
+      }
       if ('cf_tunnel_token' in b) await setSetting(env, 'cf_tunnel_token', String(b.cf_tunnel_token || '').trim());
       if ('cf_tunnel_domain' in b) {
         const d = String(b.cf_tunnel_domain || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '');
