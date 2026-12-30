@@ -174,6 +174,7 @@ function machineView(m) {
     region_key: regionKeyOf({ ...m, geo: geoView(m) }),
     recent_tasks: m.recent_tasks || [],
     site_url: m.site_url || '', site_port: m.site_port ?? null, site_domain: m.site_domain || '',
+    agent_version: m.agent_version || '',
     cpu_percent: m.cpu_percent ?? null, mem_used_mb: m.mem_used_mb ?? null,
     disk_used_gb: m.disk_used_gb ?? null, disk_total_gb: m.disk_total_gb ?? null,
     load_avg: m.load_avg ?? null, uptime_days: m.uptime_days ?? null,
@@ -374,7 +375,7 @@ export default {
         region_zh_auto=COALESCE(?,region_zh_auto),
         region_en_auto=COALESCE(?,region_en_auto),
         geo_country=COALESCE(?,geo_country),
-        geo_checked_at=COALESCE(?,geo_checked_at),
+        geo_checked_at=COALESCE(?,geo_checked_at), agent_version=COALESCE(NULLIF(?,''),agent_version),
         last_sync_at=?, last_sync_event=?, syncs_today=?, syncs_day=?,
         config_pending=0, pending_since=NULL WHERE id=?`)
         .bind(arch, b.cpu_cores ?? m.cpu_cores, b.ram_mb ?? m.ram_mb,
@@ -387,7 +388,7 @@ export default {
           numOrNull(b.tasks_done_today), numOrNull(b.tasks_failed_today),
           geo?.provider || null, geo?.city_zh || null, geo?.city_en || null,
           geo?.country ? geo.country.toUpperCase() : null,
-          geo ? beijingString() : null,
+          geo ? beijingString() : null, sanitizeOsText(b.agent_version, 20),
           beijingString(), syncEvent,
           syncsToday + 1, day, m.id).run();
       const quota = await quotaState(env);
@@ -406,7 +407,7 @@ export default {
       }
       const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.15',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.16',
         config: {
           timezone: normalizeTimezone(fresh.timezone),
           timer_calendar: timerCalendarLines(fresh.timezone),
@@ -466,7 +467,7 @@ export default {
       const regions = groupMachinesByRegion(views, regionOrder)
         .map((g) => ({ key: g.key, provider: g.provider, name: g.name, name_en: g.name_en, code: g.code, country: g.country,
           machine_ids: g.machines.map((x) => x.id) }));
-      return json({ version: 'v1.0.15', app_name: await appName(env), machines: views, regions,
+      return json({ version: 'v1.0.16', app_name: await appName(env), machines: views, regions,
         region_order: regionOrder, quota: await quotaState(env),
         languages: LANGUAGES });
     }

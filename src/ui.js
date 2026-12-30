@@ -241,7 +241,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.15</footer>
+<footer>Oracle实例闲置管家 v1.0.16</footer>
 <div class="modal-mask" id="delete-mask"><div class="modal" role="alertdialog" aria-modal="true">
   <h3>删除这台机器？</h3>
   <div class="muted" id="delete-text"></div>
@@ -450,7 +450,9 @@ function detailHtml(m){
     :'<div class="row"><span>最近记录</span><span class="muted">暂无（下次任务结束同步后出现）</span></div>';
   const proj=(m.dev_projects||[]).map(x=>esc(x.name)+'（'+esc(x.status||'已自动分配')+
     (x.last_result?' · '+esc(x.last_result):'')+'）').join('、')||'下次同步时自动分配';
-  return '<button class="backlink" id="detail-back">‹ 返回</button>'+
+  return '<div style="display:flex;justify-content:space-between;align-items:center">'+
+  '<button class="backlink" id="detail-back">‹ 返回</button>'+
+  '<button class="ghost" id="detail-refresh" type="button">刷新</button></div>'+
   '<section class="card" style="margin-top:6px"><h2 style="display:flex;align-items:center;gap:8px">'+
   '<span class="dot'+(m.last_sync_at?'':' off')+'"></span>'+esc(m.name)+archBadge(m)+'</h2>'+
   '<div class="muted" style="display:flex;align-items:center;gap:6px">'+flagSvg(m.region_country||cm.effective_country||m.detected_country)+
@@ -493,8 +495,9 @@ function detailHtml(m){
   '<div class="row"><span>开发任务状态</span><span>'+esc(m.dev_status)+'</span></div>'+
   '<p style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="ghost" data-deploy="'+m.id+'">一键布置网站</button>'+
   '<button data-deploy-now="'+m.id+'">立即布置</button>'+siteEntry(m)+'</p>'+
-  '<div data-deploy-now-box hidden><p class="muted">面板不能主动唤醒机器（无定时请求设计）。已排队布置，在这台机器终端运行下面一行，立刻同步并执行：</p>'+
-  '<p><code data-sync-cmd>/opt/idle-agent/idle-agent.sh sync</code> <button class="ghost" data-copy-sync>复制命令</button></p></div></section>'+
+  '<div class="row"><span>小管家版本</span><span class="muted">'+(m.agent_version?esc(m.agent_version):'未上报（旧版小管家，不认布置命令）')+'</span></div>'+
+  '<div data-deploy-now-box hidden><p class="muted">面板不能主动唤醒机器（无定时请求设计）。已排队布置，在这台机器终端运行下面一行：先把小管家升级到最新版（保留现有令牌，不用重填，旧版小管家也适用），再立刻同步执行布置并回传结果：</p>'+
+  '<p><code data-sync-cmd>curl -fsSL '+location.origin+'/agent/idle-agent.sh | bash -s -- --upgrade-existing</code> <button class="ghost" data-copy-sync>复制命令</button></p></div></section>'+
 
   '<section class="card" style="margin-top:14px"><h2>开关</h2>'+
   SWITCHES.map(([k,label])=>'<div class="row"><span>'+label+'</span>'+
@@ -524,6 +527,7 @@ function openDetail(id,keepScroll){
   const d=$('#detail'); d.innerHTML=detailHtml(m); d.hidden=false;
   $('#home-view').hidden=true; $('#settings-view').hidden=true;
   $('#detail-back').onclick=closeDetail;
+  $('#detail-refresh').onclick=()=>ptrRefresh();
   bindSwitches(); bindDeploy(); bindAliveSave(); bindCountry(); bindLang(); bindRegionSave(); bindGeoSave(); bindDeleteMachine(m);
   window.scrollTo(0,keepScroll?__y:0);
 }
@@ -750,17 +754,17 @@ $('#manual-count-save').onclick=async()=>{
   catch(e){ toast('保存失败：'+e.message); }
 };
 
-// 手机下拉刷新（照 vps-panel-cf）：仅首页顶部纵向下拉超阈值触发；
+// 手机下拉刷新（照 vps-panel-cf）：首页/详情页顶部纵向下拉超阈值触发；
 // 弹出层打开/排序拖动/横滑时不触发。松开后查 /api/machines 版本号，
 // 有新版整页加载新版（不用退出重进），无新版只刷新数据。
 // 桌面手动刷新走同一逻辑；版本变化时顶部胶囊提示约 2.5 秒。
-const PANEL_VERSION='v1.0.15';
+const PANEL_VERSION='v1.0.16';
 var ptrEl=document.getElementById('ptr'),ptrTxt=document.getElementById('ptrTxt');
 
 // 左边缘右滑返回（照 vps-panel-cf）：详情/设置页 1:1 跟手、首页视差
 // -30%→0、遮罩 .25→0、松手过四成宽或速度>0.55px/ms 退出、280ms
 // cubic-bezier(.32,.72,.35,1)、竖滑取消、单指、动画后抑制误触。
-// 下拉刷新只在首页、排序只在首页，天然不冲突；双指不触发。
+// 下拉刷新在首页/详情页（详情左边缘留给侧滑返回）、排序只在首页；双指不触发。
 var swipeBusy=false,edgeSwipe=null,swipeSuppressClickUntil=0;
 document.addEventListener('click',function(e){
  if(Date.now()<swipeSuppressClickUntil){e.preventDefault();e.stopPropagation();}
@@ -861,8 +865,9 @@ try{
   if(ptrMsg)ptrShowVersion(ptrMsg);
 }catch(e){}
 function ptrAllowed(){
-  return window.innerWidth<=520&&!$('#app').hidden&&!$('#home-view').hidden&&
-    $('#detail').hidden&&$('#settings-view').hidden&&$('#login-card').hidden&&
+  return window.innerWidth<=520&&!$('#app').hidden&&
+    (!$('#home-view').hidden||!$('#detail').hidden)&&
+    $('#settings-view').hidden&&$('#login-card').hidden&&
     !editMode&&!dragEl&&window.scrollY<=0&&
     $('#sheet-mask').style.display!=='block'&&$('#delete-mask').style.display!=='flex';
 }
@@ -887,7 +892,8 @@ function ptrRefresh(){
     });
 }
 document.addEventListener('touchstart',function(e){
-  ptrOn=!ptrBusy&&e.touches.length===1&&ptrAllowed();
+  ptrOn=!ptrBusy&&e.touches.length===1&&ptrAllowed()&&
+    ($('#detail').hidden||e.touches[0].clientX>24);
   if(ptrOn){clearTimeout(ptrVerTimer);ptrDy=0;ptrY0=e.touches[0].clientY;ptrX0=e.touches[0].clientX}
 },{passive:true});
 document.addEventListener('touchmove',function(e){

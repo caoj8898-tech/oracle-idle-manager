@@ -9,7 +9,7 @@
 # 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
 set -u
 
-VERSION="v1.0.15"
+VERSION="v1.0.16"
 INSTALL_DIR="${IDLE_AGENT_DIR:-/opt/idle-agent}"
 SITE_DIR="$INSTALL_DIR/site"
 CONF="$INSTALL_DIR/agent.conf"
@@ -22,6 +22,7 @@ COUNTRY_FILE="$INSTALL_DIR/detected-country" # 旧版国家缓存（兼容读取
 IP_STATE_FILE="$INSTALL_DIR/public-ip-state" # 上次公网 IP + 识别国家 + 检查时间
 NET_STATE_FILE="$INSTALL_DIR/net-counters.state" # 网卡流量差分基线/今日/本月累计（字节）
 PROC_NET_DEV="${IDLE_PROC_NET_DEV:-/proc/net/dev}"
+SYSTEMD_DIR="${IDLE_SYSTEMD_DIR:-/etc/systemd/system}"
 PANEL_URL=""
 AGENT_TOKEN=""
 MAX_SYNCS_PER_DAY=12
@@ -259,7 +260,7 @@ EOF
   load_ip_cache; DETECTED_COUNTRY="$CACHED_COUNTRY"
   if [ "$event" = "install" ] || [ "$want_recheck" = "recheck" ] || [ "$RECHECK_COUNTRY" = "1" ]; then check_public_ip_country; recheck_done=1; fi
   results="$(queued_results_json)"
-  body="{\"event\":\"$event\",\"arch\":\"$arch\",\"cpu_cores\":$cpu,\"ram_mb\":$ram,\"os_pretty\":\"$os_pretty\",\"kernel\":\"$kernel\",\"detected_country\":\"$DETECTED_COUNTRY\",\"public_ip\":\"$PUBLIC_IP\",\"ip_changed\":$([ "$IP_CHANGED" = 1 ] && echo true || echo false),\"country_check_ok\":$([ "$COUNTRY_CHECK_OK" = 1 ] && echo true || echo false),\"country_recheck_done\":$([ "$recheck_done" = 1 ] && echo true || echo false),\"today_up_gb\":$up,\"today_down_gb\":$down,\"month_out_gb\":$month,\"cpu_percent\":${cpu_pct:-null},\"mem_used_mb\":${mem_used:-null},\"disk_used_gb\":${disk_used:-null},\"disk_total_gb\":${disk_total:-null},\"load_avg\":${load_avg:-null},\"uptime_days\":${uptime_days:-null},\"utc_month\":\"$(utc_month_key)\",\"task_results\":[$results]}"
+  body="{\"event\":\"$event\",\"agent_version\":\"$VERSION\",\"arch\":\"$arch\",\"cpu_cores\":$cpu,\"ram_mb\":$ram,\"os_pretty\":\"$os_pretty\",\"kernel\":\"$kernel\",\"detected_country\":\"$DETECTED_COUNTRY\",\"public_ip\":\"$PUBLIC_IP\",\"ip_changed\":$([ "$IP_CHANGED" = 1 ] && echo true || echo false),\"country_check_ok\":$([ "$COUNTRY_CHECK_OK" = 1 ] && echo true || echo false),\"country_recheck_done\":$([ "$recheck_done" = 1 ] && echo true || echo false),\"today_up_gb\":$up,\"today_down_gb\":$down,\"month_out_gb\":$month,\"cpu_percent\":${cpu_pct:-null},\"mem_used_mb\":${mem_used:-null},\"disk_used_gb\":${disk_used:-null},\"disk_total_gb\":${disk_total:-null},\"load_avg\":${load_avg:-null},\"uptime_days\":${uptime_days:-null},\"utc_month\":\"$(utc_month_key)\",\"task_results\":[$results]}"
   resp="$(curl -fsS -X POST -H "Authorization: Bearer $AGENT_TOKEN" \
     -H 'content-type: application/json' -d "$body" "$PANEL_URL/api/agent/sync")" || {
     echo "同步失败，结果保留在本地队列，本地任务不受影响。"
@@ -333,7 +334,8 @@ EOF
   elif port_free 80; then port=80
   elif ! port_free 8080; then echo "已布置（文件已生成，未启动服务：80 和 8080 端口都被占用）"; return 0; fi
   local py; py="$(command -v python3)"
-  cat > /etc/systemd/system/idle-site.service <<EOF
+  mkdir -p "$SYSTEMD_DIR" 2>/dev/null || true
+  cat > "$SYSTEMD_DIR/idle-site.service" <<EOF
 [Unit]
 Description=Oracle idle manager static site
 After=network.target
@@ -394,8 +396,8 @@ maybe_self_upgrade() { # maybe_self_upgrade 响应JSON
   [ -n "$remote" ] && [ "$remote" != "$VERSION" ] || return 1
   load_conf; [ -n "$PANEL_URL" ] || return 1
   local tmp="$INSTALL_DIR/idle-agent.sh.new"
-  curl -fsSL --max-time 30 "$PANEL_URL/agent/idle-agent.sh" -o "$tmp" 2>/dev/null || return 1
-  bash -n "$tmp" 2>/dev/null && grep -q "VERSION=\"$remote\"" "$tmp" || { rm -f "$tmp"; return 1; }
+  curl -fsSL --max-time 30 "$PANEL_URL/agent/idle-agent.sh" -o "$tmp" 2>/dev/null || { echo "小管家自动升级失败：下载新版脚本失败，先用当前版本执行命令。"; return 1; }
+  bash -n "$tmp" 2>/dev/null && grep -q "VERSION=\"$remote\"" "$tmp" || { rm -f "$tmp"; echo "小管家自动升级失败：新版脚本校验不过，先用当前版本执行命令。"; return 1; }
   cp "$INSTALL_DIR/idle-agent.sh" "$INSTALL_DIR/idle-agent.sh.bak" 2>/dev/null || true
   mv "$tmp" "$INSTALL_DIR/idle-agent.sh"; chmod +x "$INSTALL_DIR/idle-agent.sh"
   echo "小管家已自动升级 $VERSION -> $remote，重新同步一次执行排队命令。"
@@ -523,15 +525,16 @@ run_local_tasks() {
 # 不补跑，免得半夜开机补触发；run_local_tasks 里还有窗口检查兜底。
 # 触发本身不产生网络请求，只有任务结束后的 sync_once 联系面板一次。
 install_units() {
+  mkdir -p "$SYSTEMD_DIR" 2>/dev/null || true
   command -v systemctl >/dev/null 2>&1 || { echo "没有 systemd，跳过定时器安装（可用 cron 调 run-local）。"; return 0; }
-  cat > /etc/systemd/system/idle-agent.service <<EOF
+  cat > "$SYSTEMD_DIR/idle-agent.service" <<EOF
 [Unit]
 Description=Oracle idle agent local tasks
 [Service]
 Type=oneshot
 ExecStart=$INSTALL_DIR/idle-agent.sh run-local
 EOF
-  cat > /etc/systemd/system/idle-agent.timer <<EOF
+  cat > "$SYSTEMD_DIR/idle-agent.timer" <<EOF
 [Unit]
 Description=Run idle agent local tasks in UTC daytime only
 [Timer]
@@ -550,13 +553,34 @@ EOF
   echo "本地定时器已安装：每天 UTC 白天 5 个时点跑本地任务（UTC 07:30~19:30，带随机延迟，UTC 凌晨不运行），平时静默。"
 }
 
-# ---------- 自动升级（占位设计）----------
-# 正式版：从 GitHub 仓库拉新版 -> 校验 SHA256 -> 备份旧版 -> 替换 ->
-# 健康检查（bash -n + 手动同步一次）-> 失败自动回滚旧版。骨架只留入口。
-self_upgrade() {
-  echo "自动升级：骨架占位。正式版从 GitHub 同步、校验后升级、失败回滚。"
-  echo "当前版本：$VERSION"
+# ---------- 升级小管家（旧版救活入口）----------
+# 旧版小管家（v1.0.11 之前）不认面板回送的 agent_version 和布置
+# 命令，手动 sync 也不会布置，面板那边改什么都救不了它。救活办法
+# 是在机器上跑面板「立即布置」给的那一行：从面板下载最新小管家，
+# 用 --upgrade-existing 运行。它保留现有 agent.conf（面板地址+
+# 令牌不用重填）、备份旧脚本、校验后替换、刷新定时器，然后立刻
+# 同步一次——排队的布置任务就在这次同步里执行并回传结果。
+upgrade_existing() {
+  load_conf
+  if [ -z "$PANEL_URL" ] || [ -z "$AGENT_TOKEN" ]; then
+    echo "升级失败：没找到现有配置 $CONF（面板地址/令牌）。请回面板重新添加这台机器，运行新的安装命令。"
+    return 1
+  fi
+  mkdir -p "$INSTALL_DIR"
+  local tmp="$INSTALL_DIR/idle-agent.sh.new" remote
+  echo "正在从面板下载最新小管家（保留现有令牌，不用重新填写）…"
+  curl -fsSL --max-time 30 "$PANEL_URL/agent/idle-agent.sh" -o "$tmp" || {
+    echo "升级失败：下载新版小管家失败，检查这台机器能不能访问面板地址后重试。"; return 1; }
+  remote="$(sed -n 's/^VERSION="\([^"]*\)".*/\1/p' "$tmp" | head -1)"
+  if ! bash -n "$tmp" 2>/dev/null || [ -z "$remote" ]; then
+    rm -f "$tmp"; echo "升级失败：下载到的小管家脚本校验不过，已保留旧版。"; return 1
+  fi
+  [ -f "$INSTALL_DIR/idle-agent.sh" ] && cp "$INSTALL_DIR/idle-agent.sh" "$INSTALL_DIR/idle-agent.sh.bak" 2>/dev/null || true
+  mv "$tmp" "$INSTALL_DIR/idle-agent.sh"; chmod +x "$INSTALL_DIR/idle-agent.sh"
+  echo "小管家已升级到 $remote，现在立刻同步一次，排队的布置任务会直接执行。"
+  IDLE_AGENT_UPGRADED=1 exec "$INSTALL_DIR/idle-agent.sh" sync
 }
+self_upgrade() { upgrade_existing; }
 
 # ---------- 一键卸载 ----------
 uninstall_all() {
@@ -565,7 +589,7 @@ uninstall_all() {
   read -r ans
   [ "$ans" = "yes" ] || { echo "已取消"; return 0; }
   systemctl disable --now idle-agent.timer idle-site.service 2>/dev/null || true
-  rm -f /etc/systemd/system/idle-agent.service /etc/systemd/system/idle-agent.timer /etc/systemd/system/idle-site.service
+  rm -f "$SYSTEMD_DIR/idle-agent.service" "$SYSTEMD_DIR/idle-agent.timer" "$SYSTEMD_DIR/idle-site.service"
   systemctl daemon-reload 2>/dev/null || true
   rm -rf "$INSTALL_DIR"
   echo "已卸载。"
@@ -639,6 +663,7 @@ menu() {
 
 [ -n "${IDLE_AGENT_LIB:-}" ] && return 0 2>/dev/null
 case "${1:-menu}" in
+  --upgrade-existing) upgrade_existing ;;
   --panel|--token) install_self "$@" ;;
   sync) load_conf; sync_once manual ;;
   recheck-country) load_conf; sync_once manual recheck ;;
@@ -647,5 +672,5 @@ case "${1:-menu}" in
   upgrade) self_upgrade ;;
   uninstall) uninstall_all ;;
   menu) menu ;;
-  *) echo "用法：$0 [menu|sync|recheck-country|run-local|status|upgrade|uninstall]"; exit 1 ;;
+  *) echo "用法：$0 [menu|sync|recheck-country|run-local|status|upgrade|uninstall|--upgrade-existing]"; exit 1 ;;
 esac
