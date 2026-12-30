@@ -19,6 +19,7 @@ import { panelHtml } from './ui.js';
 import { lookupIpGeo, geoView, geoNeedsLookup, cleanIp, cleanGeoText } from './ip-geo.js';
 import { AGENT_SCRIPT } from './agent-script.js';
 import { iconResponse } from './icons.js';
+import { provisionTunnel, cleanupTunnel, testTunnelConnection, updateTunnelPort, tunnelPortFor, validDomain } from './tunnel.js';
 
 const json = (obj, status = 200, extra = {}) =>
   new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json', ...extra } });
@@ -174,7 +175,7 @@ function machineView(m) {
     region_key: regionKeyOf({ ...m, geo: geoView(m) }),
     recent_tasks: m.recent_tasks || [],
     site_url: m.site_url || '', site_port: m.site_port ?? null, site_domain: m.site_domain || '',
-    agent_version: m.agent_version || '',
+    agent_version: m.agent_version || '', tunnel_hostname: m.tunnel_hostname || '',
     cpu_percent: m.cpu_percent ?? null, mem_used_mb: m.mem_used_mb ?? null,
     disk_used_gb: m.disk_used_gb ?? null, disk_total_gb: m.disk_total_gb ?? null,
     load_avg: m.load_avg ?? null, uptime_days: m.uptime_days ?? null,
@@ -216,6 +217,24 @@ async function allSettings(env) {
   const settings = Object.fromEntries(results.map((r) => [r.key, r.value]));
   settings.app_name = validateAppName(settings.app_name) || DEFAULT_APP_NAME;
   return settings;
+}
+// 设置回前端时绝不带隧道令牌明文，只报已保存/未保存。
+function publicSettings(settings) {
+  const { cf_tunnel_token, ...rest } = settings;
+  return { ...rest, cf_tunnel_token_saved: !!cf_tunnel_token,
+    cf_tunnel_domain: settings.cf_tunnel_domain || '' };
+}
+// 零输入：令牌默认用部署时 workflow 写入的 Worker 密钥（现有
+// CLOUDFLARE_API_TOKEN），域名默认从面板自己的主机名推导；
+// 设置里的手动字段只是备用覆盖，Alex 不用参与。
+async function tunnelConfig(env, hostname = '') {
+  const settings = await allSettings(env);
+  return {
+    token: settings.cf_tunnel_token || env.CF_TUNNEL_TOKEN || env.CLOUDFLARE_API_TOKEN || '',
+    domain: settings.cf_tunnel_domain || hostname || env.PANEL_DOMAIN || '',
+    tokenSource: settings.cf_tunnel_token ? 'manual' : (env.CF_TUNNEL_TOKEN || env.CLOUDFLARE_API_TOKEN ? 'deploy' : ''),
+    domainSource: settings.cf_tunnel_domain ? 'manual' : (hostname || env.PANEL_DOMAIN ? 'auto' : ''),
+  };
 }
 async function appName(env) {
   return (await allSettings(env)).app_name;
@@ -302,6 +321,7 @@ export default {
           const sitePort = Number.isInteger(portNum) && portNum > 0 && portNum < 65536 ? portNum : null;
           let siteUrl = String(r.site_url || '').trim().slice(0, 300);
           if (!/^https?:\/\/[A-Za-z0-9.\-\[\]:]+(:\d+)?\/?$/.test(siteUrl)) siteUrl = '';
+          if (r.ok && m.tunnel_id && m.tunnel_hostname) siteUrl = 'https://' + m.tunnel_hostname;
           const domain = String(m.site_domain || '').trim().replace(/^https?:\/\//, '').replace(/\/$/, '');
           if (domain && /^[A-Za-z0-9.\-]+$/.test(domain)) siteUrl = 'https://' + domain;
           if (!siteUrl && sitePort) { const ip = cleanIp(req.headers.get('cf-connecting-ip'));
@@ -309,6 +329,11 @@ export default {
           await env.DB.prepare('UPDATE machines SET site_status=?, site_url=COALESCE(NULLIF(?,\'\'),site_url), site_port=COALESCE(?,site_port) WHERE id=?')
             .bind(status, r.ok ? siteUrl : '', r.ok ? sitePort : null, m.id).run();
           m.site_status = status;
+          // 小管家实际端口和隧道转发目标不一致时，面板顺手改隧道配置。
+          if (r.ok && m.tunnel_id && sitePort && sitePort !== Number(m.site_port)) {
+            const tc = await tunnelConfig(env, url.hostname);
+            if (tc.token && tc.domain) await updateTunnelPort({ ...tc, machine: m, port: sitePort }).catch(() => {});
+          }
         }
       }
       const osPretty = sanitizeOsText(b.os_pretty);
@@ -401,7 +426,7 @@ export default {
         const reportedVer = sanitizeOsText(b.agent_version, 20) || cur.agent_version || '';
         if (quota.monitor_on && cur.site_enabled
           && String(cur.site_status || '').includes('未启动服务')
-          && reportedVer !== 'v1.0.17') {
+          && reportedVer !== 'v1.0.18') {
           const existing = await env.DB.prepare(
             "SELECT id FROM tasks WHERE machine_id=? AND type='site_deploy' AND status IN ('pending','dispatched') LIMIT 1"
           ).bind(m.id).first();
@@ -438,7 +463,7 @@ export default {
       }
       const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.17',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.18',
         config: {
           timezone: normalizeTimezone(fresh.timezone),
           timer_calendar: timerCalendarLines(fresh.timezone),
@@ -498,8 +523,11 @@ export default {
       const regions = groupMachinesByRegion(views, regionOrder)
         .map((g) => ({ key: g.key, provider: g.provider, name: g.name, name_en: g.name_en, code: g.code, country: g.country,
           machine_ids: g.machines.map((x) => x.id) }));
-      return json({ version: 'v1.0.17', app_name: await appName(env), machines: views, regions,
+      return json({ version: 'v1.0.18', app_name: await appName(env), machines: views, regions,
         region_order: regionOrder, quota: await quotaState(env),
+        tunnel_auto: await (async () => { const tc = await tunnelConfig(env, url.hostname);
+          return { token_ready: !!tc.token, token_source: tc.tokenSource,
+            domain: tc.domain, domain_source: tc.domainSource }; })(),
         languages: LANGUAGES });
     }
     if (path === '/api/machines/order' && req.method === 'POST') {
@@ -578,8 +606,10 @@ export default {
     // 令牌哈希随之消失，旧令牌再同步会被拒绝（401）。其他机器不动。
     const del = path.match(/^\/api\/machines\/([\w-]+)$/);
     if (del && req.method === 'DELETE') {
-      const m = await env.DB.prepare('SELECT id, name FROM machines WHERE id=?').bind(del[1]).first();
+      const m = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(del[1]).first();
       if (!m) return json({ error: '机器不存在，请刷新页面再试' }, 404);
+      const tcDel = await tunnelConfig(env, url.hostname);
+      if (tcDel.token && tcDel.domain) await cleanupTunnel({ ...tcDel, machine: m });
       await env.DB.prepare('DELETE FROM tasks WHERE machine_id=?').bind(del[1]).run();
       await env.DB.prepare('DELETE FROM machine_projects WHERE machine_id=?').bind(del[1]).run();
       await env.DB.prepare('DELETE FROM machines WHERE id=?').bind(del[1]).run();
@@ -707,16 +737,32 @@ export default {
       });
       const template = SITE_TEMPLATES.includes(b.template) ? b.template
         : (match.templates[0] || '极简博客');
+      // 隧道全自动：配了令牌+域名就先建/复用隧道和子域名，
+      // 令牌随任务下发小管家；没配或建失败就走端口模式并说明原因。
+      let tunnel = null, tunnelNote = '';
+      const tc = await tunnelConfig(env, url.hostname);
+      const port = tunnelPortFor(dm.id);
+      if (tc.token && tc.domain) {
+        try {
+          tunnel = await provisionTunnel({ ...tc, machine: dm, port });
+          await env.DB.prepare('UPDATE machines SET tunnel_id=?, tunnel_hostname=?, tunnel_dns_id=?, site_port=? WHERE id=?')
+            .bind(tunnel.tunnelId, tunnel.hostname, tunnel.dnsId, port, deploy[1]).run();
+        } catch (e) { tunnelNote = '隧道建立失败（' + String(e.message || e).slice(0, 100) + '），已改走端口模式，需在甲骨文安全列表放行端口'; }
+      } else {
+        tunnelNote = '隧道令牌还没自动拿到（部署密钥未写入），已走端口模式，需在甲骨文安全列表放行端口';
+      }
       const id = uid();
       await env.DB.prepare('INSERT INTO tasks(id, machine_id, type, payload, created_at, updated_at) VALUES(?,?,?,?,?,?)')
         .bind(id, deploy[1], 'site_deploy',
           JSON.stringify({ template, title: String(b.title || 'My Site'), domain: String(b.domain || ''),
             language: resolveLanguage({ languageCode: dm?.language_code, countryMatch: match }).language, style_label: match.style_label,
-            country: match.effective_country }),
+            country: match.effective_country, site_port: port,
+            tunnel_token: tunnel?.tunnelToken || '', tunnel_hostname: tunnel?.hostname || '',
+            tunnel_note: tunnelNote }),
           nowIso(), nowIso()).run();
       await env.DB.prepare("UPDATE machines SET site_template=?, site_title=?, site_domain=?, site_status='布置排队中（等待小管家同步）', config_pending=1, pending_since=? WHERE id=?")
         .bind(template, String(b.title || 'My Site'), String(b.domain || ''), beijingString(), deploy[1]).run();
-      return json({ ok: true, task_id: id });
+      return json({ ok: true, task_id: id, tunnel_hostname: tunnel?.hostname || '', tunnel_note: tunnelNote });
     }
     if (path === '/api/projects' && req.method === 'GET') {
       return json({ projects: BUILTIN_PROJECTS, auto: true,
@@ -751,7 +797,16 @@ export default {
       return json({ quota: await quotaState(env) });
     }
     if (path === '/api/settings' && req.method === 'GET') {
-      return json({ settings: await allSettings(env), quota: await quotaState(env) });
+      return json({ settings: publicSettings(await allSettings(env)), quota: await quotaState(env) });
+    }
+    if (path === '/api/tunnel/test' && req.method === 'POST') {
+      const b = await req.json().catch(() => ({}));
+      const tc = await tunnelConfig(env, url.hostname);
+      const token = String(b.cf_tunnel_token || '').trim() || tc.token;
+      const domain = String(b.cf_tunnel_domain || '').trim().toLowerCase() || tc.domain;
+      try { const z = await testTunnelConnection(token, domain);
+        return json({ ok: true, zone: z.zoneName, note: '连接成功：令牌和域名可用，布置网站时会自动建隧道' });
+      } catch (e) { return json({ error: '测试失败：' + String(e.message || e) }, 400); }
     }
     if (path === '/api/settings' && req.method === 'PATCH') {
       const b = await req.json().catch(() => ({}));
@@ -767,13 +822,20 @@ export default {
       if ('quota_manual_count' in b) await setSetting(env, 'quota_manual_count', clampManualCount(b.quota_manual_count));
       if ('quota_density' in b) await setSetting(env, 'quota_density', normalizeDensity(b.quota_density));
       if ('monitor_master' in b) await setSetting(env, 'monitor_master', b.monitor_master ? '1' : '0');
+      // 隧道令牌/域名：文字输入点保存；令牌只存服务端，回前端只报已保存。
+      if ('cf_tunnel_token' in b) await setSetting(env, 'cf_tunnel_token', String(b.cf_tunnel_token || '').trim());
+      if ('cf_tunnel_domain' in b) {
+        const d = String(b.cf_tunnel_domain || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '');
+        if (d && !validDomain(d)) return json({ error: '域名格式不对，填你在 Cloudflare 上的域名，如 example.com' }, 400);
+        await setSetting(env, 'cf_tunnel_domain', d);
+      }
       // 总开关/密度是给小管家的配置：全部机器标待下发，下次各自同步时生效。
       // 总开关暂停不会立刻停掉正在跑的任务，这一点界面上明说。
       if ('quota_density' in b || 'monitor_master' in b) {
         await env.DB.prepare('UPDATE machines SET config_pending=1, pending_since=?')
           .bind(beijingString()).run();
       }
-      return json({ ok: true, settings: await allSettings(env), quota: await quotaState(env) });
+      return json({ ok: true, settings: publicSettings(await allSettings(env)), quota: await quotaState(env) });
     }
     return json({ error: 'not found' }, 404);
   },

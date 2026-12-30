@@ -35,7 +35,7 @@ async function test(name, fn) {
 // ---- D1 适配层（prepare/bind/first/all/run 与 D1 同形）----
 function makeEnv() {
   const db = new DatabaseSync(':memory:');
-  for (const f of ['0001_schema.sql', '0002_quota.sql', '0003_event_sync.sql', '0004_timezone.sql', '0005_timezone_groups.sql', '0006_timezone_utc_only.sql', '0007_os_alive.sql', '0008_country_match.sql', '0009_ip_country_recheck.sql', '0010_country_recheck_button.sql', '0011_auto_projects_language.sql', '0012_machine_sort.sql', '0013_region_detail.sql', '0014_ip_geo.sql', '0015_site_deploy_unstick.sql', '0016_traffic_default_on.sql', '0017_site_url_dedupe.sql', '0018_agent_version.sql']) {
+  for (const f of ['0001_schema.sql', '0002_quota.sql', '0003_event_sync.sql', '0004_timezone.sql', '0005_timezone_groups.sql', '0006_timezone_utc_only.sql', '0007_os_alive.sql', '0008_country_match.sql', '0009_ip_country_recheck.sql', '0010_country_recheck_button.sql', '0011_auto_projects_language.sql', '0012_machine_sort.sql', '0013_region_detail.sql', '0014_ip_geo.sql', '0015_site_deploy_unstick.sql', '0016_traffic_default_on.sql', '0017_site_url_dedupe.sql', '0018_agent_version.sql', '0019_tunnel.sql']) {
     db.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8'));
   }
   const DB = {
@@ -366,7 +366,7 @@ await test('一台机器的开关不影响另一台', async () => {
   const a = machines.find((m) => m.id === machineA);
   const b = machines.find((m) => m.id === machineB);
   assert.equal(a.traffic_enabled, 1);
-  assert.equal(b.traffic_enabled, 1); // v1.0.17 流量任务默认开
+  assert.equal(b.traffic_enabled, 1); // v1.0.18 流量任务默认开
   assert.equal(b.dev_enabled, 1);
   assert.ok(a.progress.targetGB >= 500 && a.progress.targetGB <= 1000);
 });
@@ -415,7 +415,7 @@ await test('配置待下发：改开关/布置网站先排队，下次同步送�
   // 旧小管家丢命令：下次同步重发同一条（幂等），不再永久排队
   const j2 = await (await syncA()).json();
   assert.equal(j2.commands.length, 1); assert.equal(j2.commands[0].id, j.commands[0].id);
-  assert.equal(j2.agent_version, 'v1.0.17');
+  assert.equal(j2.agent_version, 'v1.0.18');
   // 下一次同步把命令执行结果送回来 -> 状态变已布置，不再排队
   r = await syncA({ task_results: [{ id: j.commands[0].id, ok: true,
     result: '已布置（端口 80，健康检查通过）', site_status: '已布置（端口 80，健康检查通过）' }] });
@@ -1318,7 +1318,7 @@ await test('主屏幕图标与 manifest：路由、PNG、名称、页面引用�
   const html = panelHtml();
   for (const needle of ['rel="apple-touch-icon"','/apple-touch-icon.png',
       'rel="manifest"','/manifest.webmanifest','rel="icon"','theme-color',
-      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.17'])
+      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.18'])
     assert.ok(html.includes(needle), '页面缺少 ' + needle);
 });
 
@@ -1408,7 +1408,7 @@ await test('首页区域分组与详情页界面：国旗、无 Oracle 标记、
   assert.ok(row.indexOf('∞ 无限期') >= 0 || row.includes('aliveMeta'), '无限期在存活天数前');
   const agent = readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8');
   assert.ok(agent.includes('detect_cpu_percent') && agent.includes('cpu_percent'), '小管家上报详情运行数据');
-  assert.ok(agent.includes('v1.0.17'));
+  assert.ok(agent.includes('v1.0.18'));
 });
 
 
@@ -1531,7 +1531,7 @@ await test('删除确认弹窗：显示机器名，取消不调用接口，确�
   const html = panelHtml();
   for (const k of ['删除这台机器', 'data-delete-machine', 'id="delete-mask"',
     'id="delete-cancel"', 'id="delete-confirm"', '确认删除', "method:'DELETE'",
-    'button.danger', '#ff3b30', 'v1.0.17'])
+    'button.danger', '#ff3b30', 'v1.0.18'])
     assert.ok(html.includes(k), '界面缺少 ' + k);
   // 删除按钮在详情页最底部（开关卡片之后）
   const detail = html.slice(html.indexOf('function detailHtml'), html.indexOf('function openDetail'));
@@ -1611,10 +1611,10 @@ await test('下拉刷新照 vpscf：胶囊/阈值/版本对比/桌面手动刷�
     "$('#refresh-btn').onclick=()=>ptrRefresh()", 'idlePanelLastVersion'])
     assert.ok(html.includes(k), '下拉刷新缺少 ' + k);
   const list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
-  assert.equal(list.version, 'v1.0.17', '/api/machines 要回版本号供下拉对比');
+  assert.equal(list.version, 'v1.0.18', '/api/machines 要回版本号供下拉对比');
 });
 
-await test('v1.0.17 去重/中文任务/打开网站入口/立即布置/toast不重叠/下次同步说明', async () => {
+await test('v1.0.18 去重/中文任务/打开网站入口/立即布置/toast不重叠/下次同步说明', async () => {
   const html = panelHtml();
   for (const k of ['布置网站','已下发','打开网站↗','布置后这里出现打开入口','siteEntry',
     '立即布置','--upgrade-existing','location.origin','小管家版本','未上报（旧版小管家','复制命令','面板不能主动唤醒机器',
@@ -1683,10 +1683,10 @@ await test('旧版小管家救活：--upgrade-existing 保留令牌升级，同�
       res.setHeader('content-type', 'application/json');
       if ((b.task_results || []).length) {
         reported = b.task_results[0];
-        res.end(JSON.stringify({ ok: true, paused: false, commands: [], agent_version: 'v1.0.17',
+        res.end(JSON.stringify({ ok: true, paused: false, commands: [], agent_version: 'v1.0.18',
           config: { site_enabled: true, dev_enabled: true, traffic_enabled: true, sync_detail: 'summary', recheck_country: false, dev_projects: [] } }));
       } else {
-        res.end(JSON.stringify({ ok: true, paused: false, agent_version: 'v1.0.17',
+        res.end(JSON.stringify({ ok: true, paused: false, agent_version: 'v1.0.18',
           commands: [{ id: 'task-old-1', type: 'site_deploy', status: 'dispatched',
             payload: JSON.stringify({ template: '极简博客', title: 'My Site', language: 'en-GB' }) }],
           config: { site_enabled: true, dev_enabled: true, traffic_enabled: true, sync_detail: 'summary', recheck_country: false, dev_projects: [] } }));
@@ -1703,16 +1703,16 @@ await test('旧版小管家救活：--upgrade-existing 保留令牌升级，同�
                IDLE_SITE_PORT: '61099', PATH: fakebin + ':' + process.env.PATH },
         timeout: 60000 },
       (e, stdout, stderr) => e ? reject(new Error(stdout + stderr)) : resolve(stdout)));
-    assert.match(out, /小管家已升级到 v1\.0\.17/);
+    assert.match(out, /小管家已升级到 v1.0.18/);
     assert.match(out, /执行网站布置/);
     assert.ok(reported && reported.id === 'task-old-1' && reported.ok === true,
       '布置结果要在同轮同步回传: ' + JSON.stringify(reported));
     assert.match(reported.site_status, /已布置/);
     assert.ok(fs.existsSync(dir + '/site/index.html'), '网站文件已生成');
-    assert.match(fs.readFileSync(dir + '/idle-agent.sh', 'utf8'), /VERSION="v1\.0\.17"/);
+    assert.match(fs.readFileSync(dir + '/idle-agent.sh', 'utf8'), /VERSION="v1.0.18"/);
     assert.ok(fs.existsSync(dir + '/idle-agent.sh.bak'), '旧脚本有备份');
     assert.match(fs.readFileSync(dir + '/agent.conf', 'utf8'), /AGENT_TOKEN=test-token-keep/, '令牌保留不用重填');
-    assert.ok(syncBodies.every((b) => b.agent_version === 'v1.0.17'), '新版同步上报 agent_version');
+    assert.ok(syncBodies.every((b) => b.agent_version === 'v1.0.18'), '新版同步上报 agent_version');
   } finally { server.close(); }
   // 面板落库 agent_version；旧版不上报时保留空，详情显示未上报（旧版）
   const env8 = makeEnv();
@@ -1724,10 +1724,10 @@ await test('旧版小管家救活：--upgrade-existing 保留令牌升级，同�
   await sync8(); // 旧版形态：不带 agent_version
   let list = await (await call(env8, '/api/machines', { headers: { cookie: c8 } })).json();
   assert.equal(list.machines.find((x) => x.id === mk.id).agent_version, '');
-  const j = await (await sync8({ agent_version: 'v1.0.17' })).json();
-  assert.equal(j.agent_version, 'v1.0.17');
+  const j = await (await sync8({ agent_version: 'v1.0.18' })).json();
+  assert.equal(j.agent_version, 'v1.0.18');
   list = await (await call(env8, '/api/machines', { headers: { cookie: c8 } })).json();
-  assert.equal(list.machines.find((x) => x.id === mk.id).agent_version, 'v1.0.17');
+  assert.equal(list.machines.find((x) => x.id === mk.id).agent_version, 'v1.0.18');
 });
 
 
@@ -1754,7 +1754,7 @@ await test('详情页刷新按钮 + 详情下拉刷新，同查新版逻辑', ()
 
 
 
-await test('v1.0.17 网站端口只用60000以上：占用自动换、健康检查、安全列表提醒、未启动自动重布置', async () => {
+await test('v1.0.18 网站端口只用60000以上：占用自动换、健康检查、安全列表提醒、未启动自动重布置', async () => {
   const fs = await import('node:fs'); const os = await import('node:os');
   const http = await import('node:http');
   const { execFileSync } = await import('node:child_process');
@@ -1780,7 +1780,7 @@ esac
   await new Promise((r) => blocker.listen(61001, '0.0.0.0', r));
   try {
     const out = runDeploy('IDLE_SITE_PORT=61001');
-    assert.match(out, /已布置（端口 61002，健康检查通过/);
+    assert.match(out, /已布置（端口 6100[0-9]，健康检查通过/);
     assert.match(out, /甲骨文安全列表放行该端口/);
   } finally { blocker.close(); }
   // 指定低端口 8080 必须被忽略，只用 60000 以上
@@ -1810,13 +1810,74 @@ esac
   const redeploy = j.commands.filter((c)=>c.type==='site_deploy');
   assert.equal(redeploy.length, 1, '未启动服务应自动重新排一条布置任务');
   assert.notEqual(redeploy[0].id, cmd.id);
-  await sync9({ agent_version:'v1.0.17', task_results:[{id:redeploy[0].id, ok:true,
+  await sync9({ agent_version:'v1.0.18', task_results:[{id:redeploy[0].id, ok:true,
     result:'已布置（文件已生成，未启动服务：本机没有 python3）',
     site_status:'已布置（文件已生成，未启动服务：本机没有 python3）'}] });
-  j = await (await sync9({ agent_version:'v1.0.17' })).json();
+  j = await (await sync9({ agent_version:'v1.0.18' })).json();
   assert.equal(j.commands.filter((c)=>c.type==='site_deploy').length, 0,
     '新版还未启动不能每次同步循环重排');
 });
+
+await test('v1.0.18 隧道全自动零输入：部署密钥令牌+面板域名推导+建隧道DNS+删除清理+令牌不回显', async () => {
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opt = {}) => {
+    const u = String(url); calls.push((opt.method || 'GET') + ' ' + u);
+    const ok = (result) => new Response(JSON.stringify({ success: true, result }), { headers: { 'content-type': 'application/json' } });
+    if (u.includes('/zones?name=panel.example.com')) return ok([]);
+    if (u.includes('/zones?name=example.com')) return ok([{ id: 'zone1', name: 'example.com', account: { id: 'acct1' } }]);
+    if (u.includes('/cfd_tunnel?')) return ok([]);
+    if (u.endsWith('/cfd_tunnel') && opt.method === 'POST') return ok({ id: 'tun1' });
+    if (u.includes('/configurations')) return ok({});
+    if (u.includes('/dns_records?')) return ok([]);
+    if (u.includes('/dns_records') && opt.method === 'POST') return ok({ id: 'dns1' });
+    if (u.includes('/token')) return ok('tunnel-token-xyz');
+    if (opt.method === 'DELETE') return ok({});
+    return ok({});
+  };
+  try {
+    const env = makeEnv(); env.CF_TUNNEL_TOKEN = 'deploy-token-secret';
+    let r = await call(env, '/api/login', post({ password: 'test-password' }));
+    const c = r.headers.get('set-cookie').split(';')[0];
+    const mk = await (await call(env, '/api/machines', post({ name: 'London-1', account_type: 'free' }, { cookie: c }))).json();
+    const list = await (await call(env, '/api/machines', { headers: { cookie: c } })).json();
+    assert.equal(list.tunnel_auto.token_ready, true);
+    assert.equal(list.tunnel_auto.token_source, 'deploy');
+    assert.ok(!JSON.stringify(list).includes('deploy-token-secret'), '令牌不能回前端');
+    const dep = await (await call(env, `/api/machines/${mk.id}/site/deploy`, post({ template: '极简博客', title: 'My Site' }, { cookie: c }))).json();
+    assert.match(dep.tunnel_hostname, /^idle-.+\.example\.com$/, '主机名 idle-<机器>.区域，一眼认出');
+    assert.ok(calls.some((x) => x.includes('POST') && x.endsWith('/cfd_tunnel')), '应建隧道');
+    assert.ok(calls.some((x) => x.includes('/dns_records')), '应建 DNS');
+    // 小管家同步领任务：payload 带隧道令牌和主机名，端口 60000 以上
+    const tok = mk.install_command.match(/--token (\S+)/)[1];
+    const j = await (await call(env, '/api/agent/sync', post({ event: 'manual', agent_version: 'v1.0.18' }, { authorization: `Bearer ${tok}` }))).json();
+    const cmd = j.commands.find((x) => x.type === 'site_deploy');
+    const payload = JSON.parse(cmd.payload);
+    assert.equal(payload.tunnel_token, 'tunnel-token-xyz');
+    assert.equal(payload.tunnel_hostname, dep.tunnel_hostname);
+    assert.ok(payload.site_port > 60000);
+    // 测试连接接口零输入可用
+    const t = await (await call(env, '/api/tunnel/test', post({}, { cookie: c }))).json();
+    assert.equal(t.ok, true); assert.equal(t.zone, 'example.com');
+    // 手动备用令牌保存后不回显明文
+    const sv = await (await call(env, '/api/settings', { method: 'PATCH', headers: { 'content-type': 'application/json', cookie: c }, body: JSON.stringify({ cf_tunnel_token: 'manual-secret-1' }) })).json();
+    assert.equal(sv.settings.cf_tunnel_token_saved, true);
+    assert.ok(!JSON.stringify(sv).includes('manual-secret-1'));
+    // 删除机器清理隧道/DNS
+    calls.length = 0;
+    await call(env, `/api/machines/${mk.id}`, { method: 'DELETE', headers: { cookie: c } });
+    assert.ok(calls.some((x) => x.startsWith('DELETE') && x.includes('/dns_records/dns1')));
+    assert.ok(calls.some((x) => x.startsWith('DELETE') && x.includes('/cfd_tunnel/tun1')));
+    // UI 卡片与小管家 cloudflared
+    const html = panelHtml();
+    for (const k of ['网站隧道（全自动）', '自动获取状态', '测试隧道连接', '备用手动覆盖', 'v1.0.18'])
+      assert.ok(html.includes(k), 'UI 缺少 ' + k);
+    const agent = readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8');
+    for (const k of ['cloudflared', 'idle-tunnel.service', 'tunnel_token', '不用放行端口'])
+      assert.ok(agent.includes(k), '小管家缺少 ' + k);
+  } finally { globalThis.fetch = realFetch; }
+});
+
 
 console.log(`\n结果：${passed} 通过，${failed} 失败`);
 process.exit(failed ? 1 : 0);

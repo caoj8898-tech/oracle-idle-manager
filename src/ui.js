@@ -194,11 +194,25 @@ export function panelHtml() {
     <section class="card" style="margin-top:14px">
       <h2>网站语言与内容风格</h2>
       <p class="muted">每台机器单独定：注册国家不确定可以不填，面板按自动识别或你手动填的国家匹配网站语言/风格和开发项目标签；不确定就用通用英文。模板共 15 套不同版式，内容填你自己的真实内容。</p>
-      <label>Cloudflare 隧道令牌（可选，不用隧道就留空）</label>
+    </section>
+
+    <section class="card" style="margin-top:14px" id="tunnel-card">
+      <h2>网站隧道（全自动）</h2>
+      <p class="muted">不用你填任何东西：令牌自动用部署时已有的 Cloudflare 令牌，域名自动从面板地址推导。布置网站时面板自动建隧道和子域名，小管家主动连出，打开网站入口就是 https 地址，不用去甲骨文安全列表放行端口。</p>
+      <p class="muted" id="tunnel-auto-state">自动获取状态：打开面板后显示</p>
+      <p><button class="ghost" id="tunnel-test">测试隧道连接</button></p>
+      <p class="muted" id="tunnel-test-result"></p>
+      <details><summary class="muted">备用手动覆盖（一般不用填）</summary>
+      <label>Cloudflare API 令牌（备用）</label>
       <div class="secret-wrap">
-        <input type="password" id="tunnel-token" autocomplete="off">
+        <input type="password" id="tunnel-token" autocomplete="off" placeholder="已保存则显示已保存，不回显明文">
         <button class="eye" data-eye="tunnel-token" aria-label="显示或隐藏令牌">👁</button>
       </div>
+      <label>域名（备用）</label>
+      <input type="text" id="tunnel-domain" placeholder="example.com">
+      <p><button id="tunnel-save">保存备用设置</button></p>
+      <p class="muted">只有自动获取失败才需要手动填。手动令牌权限：Account → Cloudflare Tunnel → Edit，Zone → DNS → Edit（只选你的域名）。令牌只存在面板服务端，不回显。</p>
+      </details>
     </section>
 
     <section class="card" style="margin-top:14px" id="quota-card">
@@ -241,7 +255,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.17</footer>
+<footer>Oracle实例闲置管家 v1.0.18</footer>
 <div class="modal-mask" id="delete-mask"><div class="modal" role="alertdialog" aria-modal="true">
   <h3>删除这台机器？</h3>
   <div class="muted" id="delete-text"></div>
@@ -490,6 +504,7 @@ function detailHtml(m){
 
   '<section class="card" style="margin-top:14px"><h2>网站与项目</h2>'+
   '<div class="row"><span>个人网站</span><span data-site-status>'+esc(m.site_status)+'</span></div>'+
+  (m.tunnel_hostname?'<div class="row"><span>隧道域名</span><span>'+esc(m.tunnel_hostname)+'</span></div>':'')+
   '<div class="row"><span>模板 / 语言</span><span class="muted">'+esc(m.site_template||'未选')+' · '+esc(cm.language_label||'美式英文 en-US')+'</span></div>'+
   '<div class="row"><span>开发项目（自动分配）</span><span class="muted">'+proj+'</span></div>'+
   '<div class="row"><span>开发任务状态</span><span>'+esc(m.dev_status)+'</span></div>'+
@@ -623,9 +638,14 @@ async function patchSettings(body){
   const r=await api('/api/settings',{method:'PATCH',body:JSON.stringify(body)});
   renderQuota(r.quota); return r;
 }
+function renderTunnelAuto(t){
+  const el=$('#tunnel-auto-state'); if(!el||!t) return;
+  el.textContent='自动获取状态：令牌 '+(t.token_ready?(t.token_source==='deploy'?'已自动拿到（部署密钥）':'已保存（手动备用）'):'还没拿到（等新版部署写入密钥）')
+    +' · 域名 '+(t.domain?('自动推导为 '+t.domain+' 所在区域'):'未推导');
+}
 async function load(){
   try{
-    const {app_name,machines,regions,quota,languages}=await api('/api/machines'); window.__languages=languages||[]; window.__machines=machines; window.__regions=regions||[];
+    const {app_name,machines,regions,quota,languages,tunnel_auto}=await api('/api/machines'); renderTunnelAuto(tunnel_auto); window.__languages=languages||[]; window.__machines=machines; window.__regions=regions||[];
     renderQuota(quota);
     applyAppName(app_name);
     $('#login-card').hidden=true;$('#app').hidden=false;
@@ -730,6 +750,20 @@ $('#add-btn').onclick=async()=>{
     load();
   }catch(e){ toast('添加失败：'+e.message); }
 };
+$('#tunnel-test').onclick=async()=>{
+  const out=$('#tunnel-test-result'); out.textContent='正在测试…';
+  try{ const r=await api('/api/tunnel/test',{method:'POST',body:JSON.stringify({
+    cf_tunnel_token:$('#tunnel-token').value.trim(), cf_tunnel_domain:$('#tunnel-domain').value.trim()})});
+    out.textContent='✅ '+r.note+'（区域 '+r.zone+'）'; }
+  catch(e){ out.textContent='❌ '+e.message+'。多半是部署令牌少了 Cloudflare Tunnel 权限，到 Cloudflare 后台给那个令牌加 Account → Cloudflare Tunnel → Edit 后重新部署即可，不用在这里填。'; }
+};
+$('#tunnel-save').onclick=async()=>{
+  try{ const r=await api('/api/settings',{method:'PATCH',body:JSON.stringify({
+    cf_tunnel_token:$('#tunnel-token').value.trim(), cf_tunnel_domain:$('#tunnel-domain').value.trim()})});
+    $('#tunnel-token').value=''; $('#tunnel-token').placeholder=r.settings.cf_tunnel_token_saved?'已保存（不回显明文）':'';
+    toast('备用设置已保存'); }
+  catch(e){ toast('保存失败：'+e.message); }
+};
 $('#app-name-save').onclick=async()=>{
   const name=$('#app-name-input').value.trim();
   if(!name){ toast('名称不能为空'); return; }
@@ -758,7 +792,7 @@ $('#manual-count-save').onclick=async()=>{
 // 弹出层打开/排序拖动/横滑时不触发。松开后查 /api/machines 版本号，
 // 有新版整页加载新版（不用退出重进），无新版只刷新数据。
 // 桌面手动刷新走同一逻辑；版本变化时顶部胶囊提示约 2.5 秒。
-const PANEL_VERSION='v1.0.17';
+const PANEL_VERSION='v1.0.18';
 var ptrEl=document.getElementById('ptr'),ptrTxt=document.getElementById('ptrTxt');
 
 // 左边缘右滑返回（照 vps-panel-cf）：详情/设置页 1:1 跟手、首页视差

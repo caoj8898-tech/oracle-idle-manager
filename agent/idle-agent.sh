@@ -9,7 +9,7 @@
 # 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
 set -u
 
-VERSION="v1.0.17"
+VERSION="v1.0.18"
 INSTALL_DIR="${IDLE_AGENT_DIR:-/opt/idle-agent}"
 SITE_DIR="$INSTALL_DIR/site"
 CONF="$INSTALL_DIR/agent.conf"
@@ -344,6 +344,11 @@ EOF
     ''|*[!0-9]*) ;;
     *) [ "$IDLE_SITE_PORT" -gt 60000 ] && [ "$IDLE_SITE_PORT" -le 65535 ] && start="$IDLE_SITE_PORT" ;;
   esac
+  # 面板给的隧道转发端口优先（同样只接受 60000 以上）。
+  case "${4:-}" in
+    ''|*[!0-9]*) ;;
+    *) [ "$4" -gt 60000 ] && [ "$4" -le 65535 ] && start="$4" ;;
+  esac
   port="$start"
   while [ "$tries" -lt 200 ]; do
     tries=$((tries + 1))
@@ -380,6 +385,40 @@ EOF
   done
   echo "已布置（文件已生成，未启动服务：60001~65535 里没找到能启动的空闲端口）"; return 0
 }
+# Cloudflare 隧道：cloudflared 主动连出，不用放行入站端口。
+# 令牌存 600 权限环境文件，不写进 systemd 单元明文展示。
+start_tunnel() { # start_tunnel 隧道令牌 主机名 本地端口 -> 状态文字
+  local token="$1" host="$2" port="$3" arch cfbin="$INSTALL_DIR/cloudflared"
+  [ -n "$token" ] && [ -n "$host" ] && [ -n "$port" ] || { echo "隧道未配置"; return 1; }
+  if [ ! -x "$cfbin" ]; then
+    case "$(uname -m)" in aarch64|arm64) arch=arm64 ;; *) arch=amd64 ;; esac
+    curl -fsSL --max-time 120 -o "$cfbin.tmp" \
+      "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$arch" 2>/dev/null \
+      && chmod +x "$cfbin.tmp" && mv "$cfbin.tmp" "$cfbin" \
+      || { rm -f "$cfbin.tmp"; echo "隧道失败：cloudflared 下载失败"; return 1; }
+  fi
+  umask 077; printf 'TUNNEL_TOKEN=%s\n' "$token" > "$INSTALL_DIR/tunnel.env"; chmod 600 "$INSTALL_DIR/tunnel.env"
+  cat > "$SYSTEMD_DIR/idle-tunnel.service" <<EOF
+[Unit]
+Description=Oracle idle manager Cloudflare tunnel
+After=network.target idle-site.service
+[Service]
+EnvironmentFile=$INSTALL_DIR/tunnel.env
+ExecStart=$cfbin tunnel --no-autoupdate run --token \${TUNNEL_TOKEN}
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload 2>/dev/null || true
+  systemctl enable idle-tunnel.service >/dev/null 2>&1 || true
+  systemctl restart idle-tunnel.service >/dev/null 2>&1 || { echo "隧道失败：cloudflared 服务启动失败"; return 1; }
+  if curl -fsS --max-time 5 --retry 8 --retry-delay 3 --retry-all-errors "https://$host/" >/dev/null 2>&1; then
+    echo "已布置（隧道 https://$host ，不用放行端口）"; return 0; fi
+  if systemctl is-active --quiet idle-tunnel.service 2>/dev/null; then
+    echo "已布置（隧道服务已启动，https://$host 暂未响应，稍等再打开）"; return 0; fi
+  echo "隧道失败：cloudflared 服务没跑起来"; return 1
+}
 # 解析同步回送的 commands，逐条执行 site_deploy，结果进队列待补报
 execute_commands() { # execute_commands 响应JSON -> 有结果进队列返回0
   local resp="$1" lines
@@ -393,20 +432,26 @@ for c in d.get("commands") or []:
     if c.get("type")!="site_deploy": continue
     try: p=json.loads(c.get("payload") or "{}")
     except Exception: p={}
-    print("\t".join([str(c.get("id","")),str(p.get("template","")),str(p.get("title","")),str(p.get("language","en-US"))]))
+    print("\t".join([str(c.get("id","")),str(p.get("template","")),str(p.get("title","")),str(p.get("language","en-US")),str(p.get("site_port","")),str(p.get("tunnel_token","")),str(p.get("tunnel_hostname","")),str(p.get("tunnel_note",""))]))
 ' 2>/dev/null)"
   else
     lines="$(printf '%s' "$resp" | grep -o '"id":"[^"]*"' | head -1 | sed 's/"id":"//;s/"$//')	极简博客	My Site	en-US"
   fi
   [ -n "$lines" ] || return 1
-  local id template title lang status ok
-  while IFS="$(printf '\t')" read -r id template title lang; do
+  local id template title lang status ok sport_pref ttoken thost tnote
+  while IFS="$(printf '\t')" read -r id template title lang sport_pref ttoken thost tnote; do
     [ -n "$id" ] || continue
     echo "执行网站布置：模板 ${template:-极简博客}，标题 ${title:-My Site}，语言 ${lang:-en-US}"
-    if status="$(deploy_site "$template" "$title" "$lang")"; then ok=true; else ok=false; fi
+    if status="$(deploy_site "$template" "$title" "$lang" "$sport_pref")"; then ok=true; else ok=false; fi
+    local sport0; sport0="$(printf '%s' "$status" | sed -n 's/.*端口 \([0-9]*\).*/\1/p' | head -1)"
+    if [ "$ok" = "true" ] && [ -n "$ttoken" ] && [ -n "$sport0" ]; then
+      local tstatus
+      if tstatus="$(start_tunnel "$ttoken" "$thost" "$sport0")"; then status="$tstatus"
+      else status="$status；$tstatus，已走端口模式，需在甲骨文安全列表放行端口"; fi
+    elif [ -n "$tnote" ]; then status="$status；$tnote"; fi
     local sport surl; sport="$(printf '%s' "$status" | sed -n 's/.*端口 \([0-9]*\).*/\1/p' | head -1)"
     load_ip_cache
-    surl=""; if [ -n "$sport" ] && [ -n "${PUBLIC_IP:-$CACHED_PUBLIC_IP}" ]; then
+    surl=""; if [ -n "$thost" ]; then surl="https://$thost/"; elif [ -n "$sport" ] && [ -n "${PUBLIC_IP:-$CACHED_PUBLIC_IP}" ]; then
       if [ "$sport" = "80" ]; then surl="http://${PUBLIC_IP:-$CACHED_PUBLIC_IP}/"; else surl="http://${PUBLIC_IP:-$CACHED_PUBLIC_IP}:$sport/"; fi; fi
     queue_result "{\"id\":\"$(json_escape "$id")\",\"ok\":$ok,\"result\":\"$(json_escape "$status")\",\"site_status\":\"$(json_escape "$status")\",\"site_port\":${sport:-null},\"site_url\":\"$(json_escape "$surl")\"}"
     echo "$status"
@@ -615,8 +660,8 @@ uninstall_all() {
   printf '确认卸载？输入 yes 继续：'
   read -r ans
   [ "$ans" = "yes" ] || { echo "已取消"; return 0; }
-  systemctl disable --now idle-agent.timer idle-site.service 2>/dev/null || true
-  rm -f "$SYSTEMD_DIR/idle-agent.service" "$SYSTEMD_DIR/idle-agent.timer" "$SYSTEMD_DIR/idle-site.service"
+  systemctl disable --now idle-agent.timer idle-site.service idle-tunnel.service 2>/dev/null || true
+  rm -f "$SYSTEMD_DIR/idle-agent.service" "$SYSTEMD_DIR/idle-agent.timer" "$SYSTEMD_DIR/idle-site.service" "$SYSTEMD_DIR/idle-tunnel.service"
   systemctl daemon-reload 2>/dev/null || true
   rm -rf "$INSTALL_DIR"
   echo "已卸载。"
