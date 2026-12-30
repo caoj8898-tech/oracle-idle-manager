@@ -201,8 +201,8 @@ export function panelHtml() {
       <p class="muted">不用你填任何东西：令牌自动用部署时已有的 Cloudflare 令牌，域名自动从面板地址推导。布置网站时面板自动建隧道和子域名，小管家主动连出，打开网站入口就是 https 地址，不用去甲骨文安全列表放行端口。</p>
       <p class="muted" id="tunnel-auto-state">自动获取状态：打开面板后显示</p>
       <p><button class="ghost" id="tunnel-test">测试隧道连接</button></p>
-      <label>机器超过多少天没同步就自动清理隧道和域名（防回收后堆积，默认 7 天）</label>
-      <input type="number" id="tunnel-stale-days" min="1" max="90" value="7">
+      <label>机器超过多少天没同步就自动清理隧道和域名（防回收后堆积，默认 10 天，可改 1~90 天）</label>
+      <input type="number" id="tunnel-stale-days" min="1" max="90" step="1" value="10">
       <p><button class="ghost" id="tunnel-stale-save">保存清理天数</button></p>
       <p class="muted">只在打开面板时检查，不发定时请求；清理后机器记录保留，机器回来同步会自动重建隧道。删机器也会自动清理。</p>
       <p class="muted" id="tunnel-test-result"></p>
@@ -259,7 +259,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.18</footer>
+<footer>Oracle实例闲置管家 v1.0.19</footer>
 <div class="modal-mask" id="delete-mask"><div class="modal" role="alertdialog" aria-modal="true">
   <h3>删除这台机器？</h3>
   <div class="muted" id="delete-text"></div>
@@ -644,6 +644,7 @@ async function patchSettings(body){
 }
 function renderTunnelAuto(t){
   const el=$('#tunnel-auto-state'); if(!el||!t) return;
+const days=$('#tunnel-stale-days'); if(days && document.activeElement!==days) days.value=t.stale_days||10;
   el.textContent='自动获取状态：令牌 '+(t.token_ready?(t.token_source==='deploy'?'已自动拿到（部署密钥）':'已保存（手动备用）'):'还没拿到（等新版部署写入密钥）')
     +' · 域名 '+(t.domain?('自动推导为 '+t.domain+' 所在区域'):'未推导');
 }
@@ -762,8 +763,11 @@ $('#tunnel-test').onclick=async()=>{
   catch(e){ out.textContent='❌ '+e.message+'。多半是部署令牌少了 Cloudflare Tunnel 权限，到 Cloudflare 后台给那个令牌加 Account → Cloudflare Tunnel → Edit 后重新部署即可，不用在这里填。'; }
 };
 $('#tunnel-stale-save').onclick=async()=>{
-  try{ await api('/api/settings',{method:'PATCH',body:JSON.stringify({tunnel_stale_days:Number($('#tunnel-stale-days').value)})});
-    toast('清理天数已保存'); }catch(e){ toast('保存失败：'+e.message); }
+  const v=Number($('#tunnel-stale-days').value);
+  if(!Number.isInteger(v)||v<1||v>90){ toast('清理天数请填 1~90 的整数'); return; }
+  try{ const r=await api('/api/settings',{method:'PATCH',body:JSON.stringify({tunnel_stale_days:v})});
+    $('#tunnel-stale-days').value=r.settings.tunnel_stale_days;
+    toast('清理天数已保存：超过 '+r.settings.tunnel_stale_days+' 天未同步自动清理'); }catch(e){ toast('保存失败：'+e.message); }
 };
 $('#tunnel-save').onclick=async()=>{
   try{ const r=await api('/api/settings',{method:'PATCH',body:JSON.stringify({
@@ -800,7 +804,7 @@ $('#manual-count-save').onclick=async()=>{
 // 弹出层打开/排序拖动/横滑时不触发。松开后查 /api/machines 版本号，
 // 有新版整页加载新版（不用退出重进），无新版只刷新数据。
 // 桌面手动刷新走同一逻辑；版本变化时顶部胶囊提示约 2.5 秒。
-const PANEL_VERSION='v1.0.18';
+const PANEL_VERSION='v1.0.19';
 var ptrEl=document.getElementById('ptr'),ptrTxt=document.getElementById('ptrTxt');
 
 // 左边缘右滑返回（照 vps-panel-cf）：详情/设置页 1:1 跟手、首页视差

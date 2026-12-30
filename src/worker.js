@@ -236,12 +236,12 @@ async function tunnelConfig(env, hostname = '') {
     domainSource: settings.cf_tunnel_domain ? 'manual' : (hostname || env.PANEL_DOMAIN ? 'auto' : ''),
   };
 }
-// 机器长期未同步（默认 7 天，设置可改）：打开面板时顺手清理它
+// 机器长期未同步（默认 10 天，设置可改 1~90 天）：打开面板时顺手清理它
 // 的隧道和 DNS，防甲骨文回收机器后隧道/域名堆积。无定时请求，
 // 只在打开面板这一刻查；机器记录保留，回来同步自动重建。
 async function cleanupStaleTunnels(env, hostname) {
   const settings = await allSettings(env);
-  const days = Math.min(90, Math.max(1, Number(settings.tunnel_stale_days) || 7));
+  const days = Math.min(90, Math.max(1, Number(settings.tunnel_stale_days) || 10));
   const { results } = await env.DB.prepare(
     "SELECT * FROM machines WHERE tunnel_id IS NOT NULL AND tunnel_id<>''").all();
   const stale = results.filter((m) => {
@@ -448,7 +448,7 @@ export default {
         const reportedVer = sanitizeOsText(b.agent_version, 20) || cur.agent_version || '';
         if (quota.monitor_on && cur.site_enabled
           && String(cur.site_status || '').includes('未启动服务')
-          && reportedVer !== 'v1.0.18') {
+          && reportedVer !== 'v1.0.19') {
           const existing = await env.DB.prepare(
             "SELECT id FROM tasks WHERE machine_id=? AND type='site_deploy' AND status IN ('pending','dispatched') LIMIT 1"
           ).bind(m.id).first();
@@ -512,7 +512,7 @@ export default {
       }
       const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.18',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.19',
         config: {
           timezone: normalizeTimezone(fresh.timezone),
           timer_calendar: timerCalendarLines(fresh.timezone),
@@ -573,11 +573,13 @@ export default {
       const regions = groupMachinesByRegion(views, regionOrder)
         .map((g) => ({ key: g.key, provider: g.provider, name: g.name, name_en: g.name_en, code: g.code, country: g.country,
           machine_ids: g.machines.map((x) => x.id) }));
-      return json({ version: 'v1.0.18', app_name: await appName(env), machines: views, regions,
+      return json({ version: 'v1.0.19', app_name: await appName(env), machines: views, regions,
         region_order: regionOrder, quota: await quotaState(env),
         tunnel_auto: await (async () => { const tc = await tunnelConfig(env, url.hostname);
+          const s = await allSettings(env);
           return { token_ready: !!tc.token, token_source: tc.tokenSource,
-            domain: tc.domain, domain_source: tc.domainSource }; })(),
+            domain: tc.domain, domain_source: tc.domainSource,
+            stale_days: Math.min(90, Math.max(1, Number(s.tunnel_stale_days) || 10)) }; })(),
         languages: LANGUAGES });
     }
     if (path === '/api/machines/order' && req.method === 'POST') {
