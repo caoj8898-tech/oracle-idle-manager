@@ -9,7 +9,7 @@
 # 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
 set -u
 
-VERSION="v1.0.13"
+VERSION="v1.0.14"
 INSTALL_DIR="${IDLE_AGENT_DIR:-/opt/idle-agent}"
 SITE_DIR="$INSTALL_DIR/site"
 CONF="$INSTALL_DIR/agent.conf"
@@ -303,7 +303,9 @@ except OSError: sys.exit(1)' "$1" 2>/dev/null
   else return 1; fi
 }
 # deploy_site 模板 标题 语言 -> 输出状态文字，成功返回0
+SITE_PORT=""
 deploy_site() {
+  SITE_PORT=""
   local template="${1:-极简博客}" title="${2:-My Site}" lang="${3:-en-US}"
   mkdir -p "$SITE_DIR" 2>/dev/null || { echo "布置失败：无法创建网站目录 $SITE_DIR"; return 1; }
   local etitle etemplate
@@ -344,6 +346,7 @@ EOF
   systemctl daemon-reload 2>/dev/null || true
   if ! systemctl enable --now idle-site.service >/dev/null 2>&1; then
     echo "已布置（文件已生成，服务启动失败：systemctl enable idle-site 失败）"; return 0; fi
+  SITE_PORT="$port"
   if curl -fsS --max-time 3 --retry 5 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$port/" >/dev/null 2>&1; then
     echo "已布置（端口 $port，健康检查通过）"; return 0; fi
   echo "已布置（文件已生成，服务已启动但健康检查未通过：127.0.0.1:$port 无响应）"; return 0
@@ -372,7 +375,11 @@ for c in d.get("commands") or []:
     [ -n "$id" ] || continue
     echo "执行网站布置：模板 ${template:-极简博客}，标题 ${title:-My Site}，语言 ${lang:-en-US}"
     if status="$(deploy_site "$template" "$title" "$lang")"; then ok=true; else ok=false; fi
-    queue_result "{\"id\":\"$(json_escape "$id")\",\"ok\":$ok,\"result\":\"$(json_escape "$status")\",\"site_status\":\"$(json_escape "$status")\"}"
+    local sport surl; sport="$(printf '%s' "$status" | sed -n 's/.*端口 \([0-9]*\).*/\1/p' | head -1)"
+    load_ip_cache
+    surl=""; if [ -n "$sport" ] && [ -n "${PUBLIC_IP:-$CACHED_PUBLIC_IP}" ]; then
+      if [ "$sport" = "80" ]; then surl="http://${PUBLIC_IP:-$CACHED_PUBLIC_IP}/"; else surl="http://${PUBLIC_IP:-$CACHED_PUBLIC_IP}:$sport/"; fi; fi
+    queue_result "{\"id\":\"$(json_escape "$id")\",\"ok\":$ok,\"result\":\"$(json_escape "$status")\",\"site_status\":\"$(json_escape "$status")\",\"site_port\":${sport:-null},\"site_url\":\"$(json_escape "$surl")\"}"
     echo "$status"
   done <<EOF
 $lines

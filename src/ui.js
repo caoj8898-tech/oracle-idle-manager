@@ -60,7 +60,8 @@ export function panelHtml() {
   .seg button.on{background:var(--card);box-shadow:0 1px 3px rgba(0,0,0,.15)}
   .secret-wrap{position:relative} .secret-wrap .eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;border:none;cursor:pointer;padding:6px;color:#8e8e93}
   .secret-wrap .eye.shown{color:var(--blue)}
-  .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:rgba(28,28,30,.92);color:#fff;padding:10px 18px;border-radius:999px;font-size:14px;display:none}
+  .site-open{color:var(--blue);font-weight:600;text-decoration:none}
+  .toast{position:fixed;left:50%;top:calc(env(safe-area-inset-top,0px) + 14px);transform:translateX(-50%);background:rgba(28,28,30,.92);color:#fff;padding:10px 18px;border-radius:999px;font-size:14px;display:none;z-index:999;max-width:calc(100vw - 32px);text-align:center;pointer-events:none;box-shadow:0 6px 24px rgba(0,0,0,.25)}
   .head-row{display:flex;justify-content:space-between;align-items:flex-start}
   .gear{background:none;border:none;font-size:22px;color:var(--muted);cursor:pointer;padding:4px}
   .banner{border-radius:14px;padding:12px 14px;margin-bottom:14px;font-size:14px;display:none}
@@ -240,7 +241,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.13</footer>
+<footer>Oracle实例闲置管家 v1.0.14</footer>
 <div class="modal-mask" id="delete-mask"><div class="modal" role="alertdialog" aria-modal="true">
   <h3>删除这台机器？</h3>
   <div class="muted" id="delete-text"></div>
@@ -392,6 +393,12 @@ function aliveMeta(m){
 // 首页实例行：绿点+名字+ARM/AMD 徽章，前面不加 Oracle 标记；
 // 系统官方图标+版本/架构/内核，∞ 无限期在前、存活天数在后。
 // 点击进详情页看具体运行情况和数据。
+function siteEntry(m,compact){
+  const deployed=/^已布置/.test(m.site_status||'');
+  if(deployed&&m.site_url)return '<a class="site-open" href="'+esc(m.site_url)+'" target="_blank" rel="noopener" onclick="event.stopPropagation()">打开网站↗</a>';
+  if(deployed)return '<span class="muted">已布置，打开入口待小管家下次同步上报地址</span>';
+  return compact?'':'<span class="muted">布置后这里出现打开入口</span>';
+}
 function instanceRow(m){
   const online=!!m.last_sync_at;
   // 精简卡片（方案 B）：服务商/地区在区域标题行，这里不重复；
@@ -406,6 +413,7 @@ function instanceRow(m){
   '<span>本月 '+m.progress.usedGB+' / '+m.progress.targetGB+' GB</span></div>'+
   '<div class="slimline"><span class="k">'+esc((m.site_status==='布置排队中'?'布置排队中（等待小管家同步）':m.site_status)||'网站待布置')+
   (m.current_task?' · '+esc(m.current_task):(m.dev_status?' · '+esc(m.dev_status):''))+'</span></div>'+
+  (siteEntry(m,true)?'<div class="slimline">'+siteEntry(m,true)+'</div>':'')+
   '<div class="inst-meta">'+aliveMeta(m)+
   '<span>'+(m.last_sync_at?'上次同步 '+esc(m.last_sync_at):'尚未同步')+'</span></div></div>';
 }
@@ -435,8 +443,9 @@ function detailHtml(m){
   const memTotal=m.ram_mb?Math.round(m.ram_mb/102.4)/10:null;
   const memUsed=m.mem_used_mb!=null?Math.round(m.mem_used_mb/102.4)/10:null;
   const tasks=(m.recent_tasks||[]).slice(0,5);
-  const taskRows=tasks.length?tasks.map(t=>'<div class="row"><span>'+esc(t.type)+'</span><span class="muted">'+
-    esc(t.status==='done'?'完成 ✓':t.status==='failed'?'失败':t.status==='pending'?'排队中':t.status)+
+  const taskName={'site_deploy':'布置网站','dev_assign':'分配开发项目','traffic_job':'流量任务','site_check':'网站自检','dev_build':'开发任务'};
+  const taskRows=tasks.length?tasks.map(t=>'<div class="row"><span>'+esc(taskName[t.type]||t.type)+'</span><span class="muted">'+
+    esc(t.status==='done'?'完成 ✓':t.status==='failed'?'失败':t.status==='pending'?'排队中':t.status==='dispatched'?'已下发':t.status)+
     (t.result?' · '+esc(String(t.result).slice(0,60)):'')+'</span></div>').join('')
     :'<div class="row"><span>最近记录</span><span class="muted">暂无（下次任务结束同步后出现）</span></div>';
   const proj=(m.dev_projects||[]).map(x=>esc(x.name)+'（'+esc(x.status||'已自动分配')+
@@ -474,7 +483,7 @@ function detailHtml(m){
   '<section class="card" style="margin-top:14px"><h2>任务</h2>'+
   '<div class="row"><span>当前任务</span><span>'+esc(m.current_task||'无')+'</span></div>'+
   '<div class="row"><span>今日完成 / 失败</span><span>'+(m.tasks_done_today??'待同步')+' / '+(m.tasks_failed_today??'待同步')+'</span></div>'+
-  '<div class="row"><span>下次任务</span><span class="muted">UTC 白天窗口 07:30~20:00（北京时间 15:30~次日 04:00）</span></div>'+
+  '<div class="row"><span>下次任务 / 同步</span><span class="muted">北京时间 15:30~次日 04:00 之间（UTC 07:30~20:00，带随机延迟）；任务结束才同步，北京时间 08:00~15:30 不运行、不同步</span></div>'+
   taskRows+'</section>'+
 
   '<section class="card" style="margin-top:14px"><h2>网站与项目</h2>'+
@@ -482,7 +491,10 @@ function detailHtml(m){
   '<div class="row"><span>模板 / 语言</span><span class="muted">'+esc(m.site_template||'未选')+' · '+esc(cm.language_label||'美式英文 en-US')+'</span></div>'+
   '<div class="row"><span>开发项目（自动分配）</span><span class="muted">'+proj+'</span></div>'+
   '<div class="row"><span>开发任务状态</span><span>'+esc(m.dev_status)+'</span></div>'+
-  '<p><button class="ghost" data-deploy="'+m.id+'">一键布置网站</button></p></section>'+
+  '<p style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="ghost" data-deploy="'+m.id+'">一键布置网站</button>'+
+  '<button data-deploy-now="'+m.id+'">立即布置</button>'+siteEntry(m)+'</p>'+
+  '<div data-deploy-now-box hidden><p class="muted">面板不能主动唤醒机器（无定时请求设计）。已排队布置，在这台机器终端运行下面一行，立刻同步并执行：</p>'+
+  '<p><code data-sync-cmd>/opt/idle-agent/idle-agent.sh sync</code> <button class="ghost" data-copy-sync>复制命令</button></p></div></section>'+
 
   '<section class="card" style="margin-top:14px"><h2>开关</h2>'+
   SWITCHES.map(([k,label])=>'<div class="row"><span>'+label+'</span>'+
@@ -678,7 +690,7 @@ function bindLang(){
   $('#sheet-mask').onclick=()=>{ $('#sheet-mask').style.display='none'; $('#lang-sheet').style.display='none'; };
 }
 function bindDeploy(){
-  document.querySelectorAll('[data-deploy]').forEach(b=>b.onclick=async()=>{
+  document.querySelectorAll('[data-deploy],[data-deploy-now]').forEach(b=>b.onclick=async()=>{
     if(b.disabled) return;
     const label=b.textContent; b.disabled=true; b.textContent='正在排队…';
     toast('正在排队布置网站…');
@@ -688,9 +700,16 @@ function bindDeploy(){
       if(st) st.textContent='布置排队中（等待小管家同步）';
       const m=(window.__machines||[]).find(x=>x.id===b.dataset.deploy);
       if(m) m.site_status='布置排队中（等待小管家同步）';
-      toast('布置已排队：留在本页，机器下次同步时执行');
-      load();
+      const now=b.hasAttribute('data-deploy-now');
+      if(now){ const box=document.querySelector('[data-deploy-now-box]'); if(box) box.hidden=false;
+        b.textContent='已排队，运行下面命令立即执行'; toast('已排队：复制命令到机器终端运行，立刻布置'); }
+      else { toast('布置已排队：留在本页，机器下次同步时执行'); load(); }
     }catch(e){ b.disabled=false; b.textContent=label; toast('布置排队失败：'+e.message); }
+  });
+  document.querySelectorAll('[data-copy-sync]').forEach(b=>b.onclick=async()=>{
+    const cmd=document.querySelector('[data-sync-cmd]').textContent;
+    try{ await navigator.clipboard.writeText(cmd); toast('命令已复制'); }
+    catch(e){ toast('复制失败，请长按命令手动复制'); }
   });
 }
 $('#refresh-btn').onclick=()=>ptrRefresh();
@@ -734,8 +753,90 @@ $('#manual-count-save').onclick=async()=>{
 // 弹出层打开/排序拖动/横滑时不触发。松开后查 /api/machines 版本号，
 // 有新版整页加载新版（不用退出重进），无新版只刷新数据。
 // 桌面手动刷新走同一逻辑；版本变化时顶部胶囊提示约 2.5 秒。
-const PANEL_VERSION='v1.0.13';
+const PANEL_VERSION='v1.0.14';
 var ptrEl=document.getElementById('ptr'),ptrTxt=document.getElementById('ptrTxt');
+
+// 左边缘右滑返回（照 vps-panel-cf）：详情/设置页 1:1 跟手、首页视差
+// -30%→0、遮罩 .25→0、松手过四成宽或速度>0.55px/ms 退出、280ms
+// cubic-bezier(.32,.72,.35,1)、竖滑取消、单指、动画后抑制误触。
+// 下拉刷新只在首页、排序只在首页，天然不冲突；双指不触发。
+var swipeBusy=false,edgeSwipe=null,swipeSuppressClickUntil=0;
+document.addEventListener('click',function(e){
+ if(Date.now()<swipeSuppressClickUntil){e.preventDefault();e.stopPropagation();}
+},true);
+function swipeView(){ if(!$('#detail').hidden)return $('#detail');
+ if(!$('#settings-view').hidden)return $('#settings-view'); return null; }
+function swipeSetX(g,dx){ var p=Math.max(0,Math.min(1,dx/g.W));
+ g.wrap.style.transform='translate3d('+dx+'px,0,0)';
+ g.home.style.transform='translateX('+(-30+30*p)+'%)';
+ g.dim.style.opacity=(0.25*(1-p)).toFixed(3); }
+function swipeSetup(g){ var cs=getComputedStyle(document.body);
+ g.W=window.innerWidth||document.documentElement.clientWidth;
+ var home=document.createElement('div');
+ home.style.cssText='position:fixed;top:0;left:0;right:0;bottom:0;z-index:40;pointer-events:none;will-change:transform;padding:20px 18px;background:'+cs.backgroundColor;
+ home.innerHTML='<div style="font-size:20px;font-weight:700">'+esc($('h1')?$('h1').textContent:'')+'</div>';
+ var dim=document.createElement('div');
+ dim.style.cssText='position:fixed;top:0;left:0;right:0;bottom:0;background:#000;opacity:.25;z-index:41;pointer-events:none;will-change:opacity';
+ g.home=home;g.dim=dim; document.body.appendChild(home);document.body.appendChild(dim);
+ document.body.style.overflowX='hidden';
+ g.wrap.style.position='relative';g.wrap.style.zIndex='42';
+ g.wrap.style.background=cs.backgroundColor;
+ g.wrap.style.boxShadow='-12px 0 24px rgba(0,0,0,.18)';g.wrap.style.willChange='transform';
+ swipeSetX(g,0); }
+function swipeCleanup(g,goHome){ if(!g||g.cleaned)return;g.cleaned=true;
+ try{ if(g.dim&&g.dim.parentNode)g.dim.parentNode.removeChild(g.dim);
+  if(g.home&&g.home.parentNode)g.home.parentNode.removeChild(g.home);
+  if(g.wrap){g.wrap.style.position='';g.wrap.style.zIndex='';g.wrap.style.background='';
+   g.wrap.style.boxShadow='';g.wrap.style.willChange='';g.wrap.style.transform='';g.wrap.style.transition='';}
+  document.body.style.overflowX=''; }catch(err){}
+ edgeSwipe=null;swipeBusy=false;
+ if(goHome){ if(g.wrap===$('#detail'))closeDetail(); else showHome(); } }
+function swipeFinish(g,goHome){ swipeSuppressClickUntil=Date.now()+400;
+ var done=false; function fin(){if(!done){done=true;swipeCleanup(g,goHome);}}
+ try{ var tr='transform .28s cubic-bezier(.32,.72,.35,1)';
+  g.wrap.style.transition=tr;g.home.style.transition=tr;g.dim.style.transition='opacity .28s';
+  g.wrap.addEventListener('transitionend',fin); swipeSetX(g,goHome?g.W:0);
+  setTimeout(fin,340); }catch(err){fin();} }
+document.addEventListener('touchstart',function(e){
+ if(swipeBusy||edgeSwipe||editMode)return;
+ if(e.touches.length!==1)return;
+ var view=swipeView(); if(!view)return;
+ if(document.querySelector('.sheet-mask[style*="block"],.modal-mask[style*="flex"]'))return;
+ var t=e.touches[0]; if(!t||t.clientX>24)return;
+ edgeSwipe={id:t.identifier,x0:t.clientX,y0:t.clientY,dx:0,locked:false,wrap:view,
+  samples:[{x:t.clientX,t:Date.now()}]};
+},{passive:true});
+document.addEventListener('touchmove',function(e){
+ var g=edgeSwipe;if(!g)return;
+ if(e.touches.length!==1){edgeSwipe=null;if(g.locked)swipeFinish(g,false);return;}
+ var t=null; for(var i=0;i<e.touches.length;i++)if(e.touches[i].identifier===g.id)t=e.touches[i];
+ if(!t)return;
+ var dx=t.clientX-g.x0,dy=t.clientY-g.y0;
+ if(!g.locked){
+  if(Math.abs(dy)>10&&Math.abs(dy)>=Math.abs(dx)){edgeSwipe=null;return;}
+  if(dx<=10||dx<=Math.abs(dy))return;
+  try{g.locked=true;swipeBusy=true;swipeSetup(g);}catch(err){swipeCleanup(g,false);return;}
+ }
+ if(e.cancelable)e.preventDefault();
+ g.dx=Math.max(0,Math.min(g.W,dx));
+ g.samples.push({x:t.clientX,t:Date.now()});
+ while(g.samples.length>2&&Date.now()-g.samples[0].t>120)g.samples.shift();
+ try{swipeSetX(g,g.dx);}catch(err){swipeCleanup(g,false);}
+},{passive:false});
+function swipeEnd(e,cancelled){ var g=edgeSwipe;if(!g)return;
+ var t=null; for(var i=0;i<e.changedTouches.length;i++)if(e.changedTouches[i].identifier===g.id)t=e.changedTouches[i];
+ if(!t)return;
+ if(!g.locked){edgeSwipe=null;return;}
+ edgeSwipe=null;
+ g.dx=Math.max(0,Math.min(g.W,t.clientX-g.x0));
+ g.samples.push({x:t.clientX,t:Date.now()});
+ while(g.samples.length>1&&Date.now()-g.samples[0].t>120)g.samples.shift();
+ var v=0,s=g.samples;
+ if(s.length>=2&&s[s.length-1].t>s[0].t)v=(s[s.length-1].x-s[0].x)/(s[s.length-1].t-s[0].t);
+ swipeFinish(g,!cancelled&&(g.dx>g.W*0.4||v>0.55)); }
+document.addEventListener('touchend',function(e){swipeEnd(e,false);},{passive:true});
+document.addEventListener('touchcancel',function(e){swipeEnd(e,true);},{passive:true});
+
 var ptrOn=false,ptrBusy=false,ptrY0=0,ptrX0=0,ptrDy=0,ptrVerTimer=0;
 function ptrHide(){ptrEl.style.transform='translate(-50%,-56px)';ptrEl.classList.remove('busy')}
 function ptrShowVersion(txt){

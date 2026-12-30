@@ -173,6 +173,7 @@ function machineView(m) {
     geo_checked_at: m.geo_checked_at || '',
     region_key: regionKeyOf({ ...m, geo: geoView(m) }),
     recent_tasks: m.recent_tasks || [],
+    site_url: m.site_url || '', site_port: m.site_port ?? null, site_domain: m.site_domain || '',
     cpu_percent: m.cpu_percent ?? null, mem_used_mb: m.mem_used_mb ?? null,
     disk_used_gb: m.disk_used_gb ?? null, disk_total_gb: m.disk_total_gb ?? null,
     load_avg: m.load_avg ?? null, uptime_days: m.uptime_days ?? null,
@@ -296,7 +297,16 @@ export default {
           const reported = sanitizeOsText(r.site_status, 120);
           const status = reported || (r.ok ? '已布置'
             : '布置失败：' + (sanitizeOsText(r.result, 80) || '小管家未说明原因'));
-          await env.DB.prepare('UPDATE machines SET site_status=? WHERE id=?').bind(status, m.id).run();
+          const portNum = Number(r.site_port);
+          const sitePort = Number.isInteger(portNum) && portNum > 0 && portNum < 65536 ? portNum : null;
+          let siteUrl = String(r.site_url || '').trim().slice(0, 300);
+          if (!/^https?:\/\/[A-Za-z0-9.\-\[\]:]+(:\d+)?\/?$/.test(siteUrl)) siteUrl = '';
+          const domain = String(m.site_domain || '').trim().replace(/^https?:\/\//, '').replace(/\/$/, '');
+          if (domain && /^[A-Za-z0-9.\-]+$/.test(domain)) siteUrl = 'https://' + domain;
+          if (!siteUrl && sitePort) { const ip = cleanIp(req.headers.get('cf-connecting-ip'));
+            if (ip) siteUrl = 'http://' + ip + (sitePort === 80 ? '/' : ':' + sitePort + '/'); }
+          await env.DB.prepare('UPDATE machines SET site_status=?, site_url=COALESCE(NULLIF(?,\'\'),site_url), site_port=COALESCE(?,site_port) WHERE id=?')
+            .bind(status, r.ok ? siteUrl : '', r.ok ? sitePort : null, m.id).run();
           m.site_status = status;
         }
       }
@@ -396,7 +406,7 @@ export default {
       }
       const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.13',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.14',
         config: {
           timezone: normalizeTimezone(fresh.timezone),
           timer_calendar: timerCalendarLines(fresh.timezone),
@@ -456,7 +466,7 @@ export default {
       const regions = groupMachinesByRegion(views, regionOrder)
         .map((g) => ({ key: g.key, provider: g.provider, name: g.name, name_en: g.name_en, code: g.code, country: g.country,
           machine_ids: g.machines.map((x) => x.id) }));
-      return json({ version: 'v1.0.13', app_name: await appName(env), machines: views, regions,
+      return json({ version: 'v1.0.14', app_name: await appName(env), machines: views, regions,
         region_order: regionOrder, quota: await quotaState(env),
         languages: LANGUAGES });
     }
@@ -652,6 +662,11 @@ export default {
       // 模板没指定时按该机国家匹配推荐的第一套；语言/风格随任务下发，
       // 内容仍是 Alex 自己的真实内容，未确定国家就是通用英文。
       const dm = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(deploy[1]).first();
+      if (!dm) return json({ error: 'machine not found' }, 404);
+      const existing = await env.DB.prepare(
+        "SELECT id FROM tasks WHERE machine_id=? AND type='site_deploy' AND status IN ('pending','dispatched') ORDER BY created_at DESC LIMIT 1"
+      ).bind(deploy[1]).first();
+      if (existing) return json({ ok: true, task_id: existing.id, deduped: true });
       const match = resolveCountry({
         countryMode: dm?.country_mode, countryCode: dm?.country_code,
         detectedCountry: dm?.detected_country,
