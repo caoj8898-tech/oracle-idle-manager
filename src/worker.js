@@ -396,7 +396,7 @@ export default {
       }
       const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.11',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.12',
         config: {
           timezone: normalizeTimezone(fresh.timezone),
           timer_calendar: timerCalendarLines(fresh.timezone),
@@ -516,8 +516,8 @@ export default {
       const token = uid() + uid();
       const sortRow = await env.DB.prepare('SELECT COALESCE(MAX(sort_order),-1) AS m FROM machines').first();
       await env.DB.prepare(`INSERT INTO machines(id, name, account_type, timezone, agent_token_hash, created_at,
-          country_mode, country_code, auto_match, sort_order, region_name, region_code, region_country)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+          country_mode, country_code, auto_match, sort_order, region_name, region_code, region_country, traffic_enabled)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,1)`)
         .bind(id, String(b.name || '闲置机'), b.account_type, timezone, await sha256(token), nowIso(),
           countryMode, countryCode, autoMatch, (Number(sortRow?.m) || 0) + 1,
           regionName, regionCode, regionCountry).run();

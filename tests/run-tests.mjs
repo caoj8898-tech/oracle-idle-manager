@@ -366,7 +366,7 @@ await test('一台机器的开关不影响另一台', async () => {
   const a = machines.find((m) => m.id === machineA);
   const b = machines.find((m) => m.id === machineB);
   assert.equal(a.traffic_enabled, 1);
-  assert.equal(b.traffic_enabled, 0); // B 从没拨过，保持默认关
+  assert.equal(b.traffic_enabled, 1); // v1.0.12 流量任务默认开
   assert.equal(b.dev_enabled, 1);
   assert.ok(a.progress.targetGB >= 500 && a.progress.targetGB <= 1000);
 });
@@ -415,7 +415,7 @@ await test('配置待下发：改开关/布置网站先排队，下次同步送�
   // 旧小管家丢命令：下次同步重发同一条（幂等），不再永久排队
   const j2 = await (await syncA()).json();
   assert.equal(j2.commands.length, 1); assert.equal(j2.commands[0].id, j.commands[0].id);
-  assert.equal(j2.agent_version, 'v1.0.11');
+  assert.equal(j2.agent_version, 'v1.0.12');
   // 下一次同步把命令执行结果送回来 -> 状态变已布置，不再排队
   r = await syncA({ task_results: [{ id: j.commands[0].id, ok: true,
     result: '已布置（端口 80，健康检查通过）', site_status: '已布置（端口 80，健康检查通过）' }] });
@@ -1318,7 +1318,7 @@ await test('主屏幕图标与 manifest：路由、PNG、名称、页面引用�
   const html = panelHtml();
   for (const needle of ['rel="apple-touch-icon"','/apple-touch-icon.png',
       'rel="manifest"','/manifest.webmanifest','rel="icon"','theme-color',
-      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.11'])
+      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.12'])
     assert.ok(html.includes(needle), '页面缺少 ' + needle);
 });
 
@@ -1390,7 +1390,7 @@ await test('区域排序持久化 + 添加机器带区域 + 详情数据往返',
   const after2 = list.machines.find((x) => x.id === m2.id);
   assert.equal(after1.dev_enabled, 0); assert.equal(after1.traffic_enabled, 1);
   assert.equal(after2.dev_enabled, 1, '一台的开关不能影响另一台');
-  assert.equal(after2.traffic_enabled, 0);
+  assert.equal(after2.traffic_enabled, 1, '流量任务默认开，拨一台不影响另一台');
   assert.equal(after2.auto_match, 1);
   r = await patch(m1.id, { dev_enabled: 1, traffic_enabled: 0, auto_match: 1 });
   assert.equal((await r.json()).machine.dev_enabled, 1, '拨回来往返一致');
@@ -1408,7 +1408,7 @@ await test('首页区域分组与详情页界面：国旗、无 Oracle 标记、
   assert.ok(row.indexOf('∞ 无限期') >= 0 || row.includes('aliveMeta'), '无限期在存活天数前');
   const agent = readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8');
   assert.ok(agent.includes('detect_cpu_percent') && agent.includes('cpu_percent'), '小管家上报详情运行数据');
-  assert.ok(agent.includes('v1.0.11'));
+  assert.ok(agent.includes('v1.0.12'));
 });
 
 
@@ -1531,7 +1531,7 @@ await test('删除确认弹窗：显示机器名，取消不调用接口，确�
   const html = panelHtml();
   for (const k of ['删除这台机器', 'data-delete-machine', 'id="delete-mask"',
     'id="delete-cancel"', 'id="delete-confirm"', '确认删除', "method:'DELETE'",
-    'button.danger', '#ff3b30', 'v1.0.11'])
+    'button.danger', '#ff3b30', 'v1.0.12'])
     assert.ok(html.includes(k), '界面缺少 ' + k);
   // 删除按钮在详情页最底部（开关卡片之后）
   const detail = html.slice(html.indexOf('function detailHtml'), html.indexOf('function openDetail'));
@@ -1562,6 +1562,43 @@ await test('布置失败结果回传显示原因，小管家真执行布置', as
     'http.server', '127.0.0.1:$port', 'maybe_self_upgrade', 'site_status'])
     assert.ok(AGENT_SCRIPT.includes(k), '小管家缺少 ' + k);
   assert.ok(!AGENT_SCRIPT.includes('骨架：正式执行逻辑待下一版'), '不能再只记录命令');
+});
+
+await test('布置按钮立即反应：禁用/文案/toast/状态就地更新，失败恢复，留在详情页', () => {
+  const html = panelHtml();
+  const bind = html.slice(html.indexOf('function bindDeploy'), html.indexOf("$('#refresh-btn')"));
+  for (const k of ["b.disabled=true", "正在排队…", "toast('正在排队布置网站…')",
+    "已排队，等待小管家同步", "布置排队中（等待小管家同步）",
+    "布置排队失败：", "b.disabled=false", "data-site-status"])
+    assert.ok(bind.includes(k) || html.includes(k), '布置按钮缺少 ' + k);
+  assert.ok(html.includes('openDetail(window.__detailId,true)'), 'load 后留在详情页并保持滚动位置');
+  assert.ok(html.includes('流量任务开关已关闭'), '流量开关关时要明说');
+});
+await test('网卡真实流量差分：基线/增量/重启归零/UTC月重置，流量任务真执行', async () => {
+  const fs = await import('node:fs'); const os = await import('node:os');
+  const { execFileSync } = await import('node:child_process');
+  const dir = fs.mkdtempSync(os.tmpdir() + '/idle-net-');
+  const dev = dir + '/dev';
+  const writeDev = (rx, tx) => fs.writeFileSync(dev,
+    'Inter-|   Receive                                                |  Transmit\n' +
+    ' face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n' +
+    `    lo: 999999999 1 0 0 0 0 0 0 999999999 1 0 0 0 0 0 0\n` +
+    `  eth0: ${rx} 1 0 0 0 0 0 0 ${tx} 1 0 0 0 0 0 0\n`);
+  const run = (day, month) => execFileSync('bash', ['-c',
+    `export IDLE_AGENT_LIB=1 IDLE_AGENT_DIR=${dir} IDLE_PROC_NET_DEV=${dev} IDLE_UTC_DAY=${day} IDLE_UTC_MONTH=${month}; . agent/idle-agent.sh; net_totals_gb`],
+    { encoding: 'utf8' }).trim();
+  writeDev(1000000000, 2000000000);
+  assert.equal(run('2026-12-31', '2026-12'), '0.000 0.000 0.000', '首次只建基线，lo 不计');
+  writeDev(1500000000, 2600000000);
+  assert.equal(run('2026-12-31', '2026-12'), '0.600 0.500 0.600', '差分今日出/入、本月出');
+  writeDev(100000000, 200000000); // 重启计数归零
+  assert.equal(run('2026-12-31', '2026-12'), '0.800 0.600 0.800', '归零后差分=当前计数累计');
+  writeDev(300000000, 500000000);
+  assert.equal(run('2027-01-01', '2027-01'), '0.300 0.200 0.300', 'UTC 新日新月重置累计');
+  const { AGENT_SCRIPT } = await import('../src/agent-script.js');
+  for (const k of ['/proc/net/dev', 'net-counters.state', 'run_traffic_job', 'TRAFFIC_ENABLED=1'])
+    assert.ok(AGENT_SCRIPT.includes(k), '小管家缺少 ' + k);
+  assert.ok(!AGENT_SCRIPT.includes('net_totals_gb() { echo "0 0 0"; }'), '流量不能再写死 0');
 });
 
 console.log(`\n结果：${passed} 通过，${failed} 失败`);

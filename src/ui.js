@@ -232,7 +232,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.11</footer>
+<footer>Oracle实例闲置管家 v1.0.12</footer>
 <div class="modal-mask" id="delete-mask"><div class="modal" role="alertdialog" aria-modal="true">
   <h3>删除这台机器？</h3>
   <div class="muted" id="delete-text"></div>
@@ -457,7 +457,7 @@ function detailHtml(m){
   (m.uptime_days!=null?'<small> · 已运行 '+fmtNum(m.uptime_days)+' 天</small>':'')+'</div>'+pctBar(0)+'</div>'+
   '</div><p class="muted">数据截至上次任务同步，没上报过的显示待同步，不编造数字。</p></section>'+
 
-  '<section class="card" style="margin-top:14px"><h2>流量</h2>'+
+  '<section class="card" style="margin-top:14px"><h2>流量</h2>'+(m.traffic_enabled?'':'<p class="muted">流量任务开关已关闭：不会跑流量任务，打开下方「流量任务」开关后下次同步生效。</p>')+
   '<div class="row"><span>今日出站 / 入站</span><span>'+m.today_up_gb+' GB / '+m.today_down_gb+' GB</span></div>'+
   '<div style="margin-top:10px"><b style="font-size:21px">'+p.usedGB+' GB</b> <span class="muted">/ 本月目标 '+p.targetGB+' GB（UTC 自然月，北京时间每月 1 日 08:00 重置）</span></div>'+
   '<div class="bar"><i style="width:'+p.percent+'%"></i></div>'+
@@ -470,7 +470,7 @@ function detailHtml(m){
   taskRows+'</section>'+
 
   '<section class="card" style="margin-top:14px"><h2>网站与项目</h2>'+
-  '<div class="row"><span>个人网站</span><span>'+esc(m.site_status)+'</span></div>'+
+  '<div class="row"><span>个人网站</span><span data-site-status>'+esc(m.site_status)+'</span></div>'+
   '<div class="row"><span>模板 / 语言</span><span class="muted">'+esc(m.site_template||'未选')+' · '+esc(cm.language_label||'美式英文 en-US')+'</span></div>'+
   '<div class="row"><span>开发项目（自动分配）</span><span class="muted">'+proj+'</span></div>'+
   '<div class="row"><span>开发任务状态</span><span>'+esc(m.dev_status)+'</span></div>'+
@@ -497,14 +497,15 @@ function detailHtml(m){
   '<section class="card" style="margin-top:14px"><button class="danger" data-delete-machine="'+m.id+'" type="button">删除这台机器</button>'+
   '<p class="muted">只删面板里的这台记录、任务和项目分配，它的小管家令牌随之失效；不影响 Oracle 实例本身，也不影响其他机器。</p></section>';
 }
-function openDetail(id){
+function openDetail(id,keepScroll){
+  const __y=window.scrollY;
   const m=(window.__machines||[]).find(x=>x.id===id); if(!m)return;
   window.__detailId=id;
   const d=$('#detail'); d.innerHTML=detailHtml(m); d.hidden=false;
   $('#home-view').hidden=true; $('#settings-view').hidden=true;
   $('#detail-back').onclick=closeDetail;
   bindSwitches(); bindDeploy(); bindAliveSave(); bindCountry(); bindLang(); bindRegionSave(); bindGeoSave(); bindDeleteMachine(m);
-  window.scrollTo(0,0);
+  window.scrollTo(0,keepScroll?__y:0);
 }
 function closeDetail(){
   window.__detailId=null;
@@ -610,7 +611,7 @@ async function load(){
       if(editMode) return; // 排序中轻点退出，不进详情
       openDetail(el.dataset.openDetail);
     });
-    if(window.__detailId) openDetail(window.__detailId);
+    if(window.__detailId) openDetail(window.__detailId,true);
     const {projects}=await api('/api/projects');
     $('#projects').innerHTML=projects.map(p=>'<div class="row"><span>'+esc(p.name)+'</span><span class="muted">'+esc(p.stack||'')+(p.tags?' · 标签 '+esc(p.tags):'')+'</span></div>').join('')||'<p class="muted">内置精选池加载中。</p>';
   }catch(e){ $('#login-card').hidden=false; $('#app').hidden=true; }
@@ -670,8 +671,18 @@ function bindLang(){
 }
 function bindDeploy(){
   document.querySelectorAll('[data-deploy]').forEach(b=>b.onclick=async()=>{
-    try{ await api('/api/machines/'+b.dataset.deploy+'/site/deploy',{method:'POST',body:JSON.stringify({template:'极简博客',title:'My Site'})}); toast('布置任务已排队，该机下次任务结束同步时收到并执行'); load(); }
-    catch(e){ toast('排队失败：'+e.message); }
+    if(b.disabled) return;
+    const label=b.textContent; b.disabled=true; b.textContent='正在排队…';
+    toast('正在排队布置网站…');
+    const st=document.querySelector('[data-site-status]');
+    try{ await api('/api/machines/'+b.dataset.deploy+'/site/deploy',{method:'POST',body:JSON.stringify({template:'极简博客',title:'My Site'})});
+      b.textContent='已排队，等待小管家同步';
+      if(st) st.textContent='布置排队中（等待小管家同步）';
+      const m=(window.__machines||[]).find(x=>x.id===b.dataset.deploy);
+      if(m) m.site_status='布置排队中（等待小管家同步）';
+      toast('布置已排队：留在本页，机器下次同步时执行');
+      load();
+    }catch(e){ b.disabled=false; b.textContent=label; toast('布置排队失败：'+e.message); }
   });
 }
 $('#refresh-btn').onclick=()=>load();

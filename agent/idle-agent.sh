@@ -9,7 +9,7 @@
 # 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
 set -u
 
-VERSION="v1.0.11"
+VERSION="v1.0.12"
 INSTALL_DIR="${IDLE_AGENT_DIR:-/opt/idle-agent}"
 SITE_DIR="$INSTALL_DIR/site"
 CONF="$INSTALL_DIR/agent.conf"
@@ -20,6 +20,8 @@ DEV_DIR="$INSTALL_DIR/dev" # 没送出去的任务结果，合并攒批
 SYNC_STATE="$INSTALL_DIR/sync-state"   # 北京时间日期 + 今天已同步次数
 COUNTRY_FILE="$INSTALL_DIR/detected-country" # 旧版国家缓存（兼容读取）
 IP_STATE_FILE="$INSTALL_DIR/public-ip-state" # 上次公网 IP + 识别国家 + 检查时间
+NET_STATE_FILE="$INSTALL_DIR/net-counters.state" # 网卡流量差分基线/今日/本月累计（字节）
+PROC_NET_DEV="${IDLE_PROC_NET_DEV:-/proc/net/dev}"
 PANEL_URL=""
 AGENT_TOKEN=""
 MAX_SYNCS_PER_DAY=12
@@ -40,8 +42,8 @@ save_conf() {
 mask_token() {
   if [ -n "$AGENT_TOKEN" ]; then echo "********"; else echo "未配置"; fi
 }
-# 缓存配置默认值：还没同步过时只跑网站相关，不跑流量任务。
-PAUSED=0; SITE_ENABLED=1; DEV_ENABLED=1; TRAFFIC_ENABLED=0; SYNC_DETAIL="summary"; RECHECK_COUNTRY=0
+# 缓存配置默认值：网站/开发/流量默认开（面板开关可关，下次同步生效）。
+PAUSED=0; SITE_ENABLED=1; DEV_ENABLED=1; TRAFFIC_ENABLED=1; SYNC_DETAIL="summary"; RECHECK_COUNTRY=0
 load_cache() {
   if [ -f "$CACHE" ]; then
     # shellcheck disable=SC1090
@@ -136,9 +138,51 @@ check_public_ip_country() {
   save_ip_cache "$ip" "$loc"
 }
 
-# 网卡累计流量（骨架占位为 0；每日/UTC 月差分统计在正式版里做，
-# 月差分以 UTC 月初计数为基准，不看实例本地时区）。
-net_totals_gb() { echo "0 0 0"; }
+# 网卡真实流量：读 /proc/net/dev 非 lo 接口累计字节，持久化基线做差分。
+# 状态文件: UTC日 UTC月 上次rx 上次tx 今日rx 今日tx 本月rx 本月tx（字节）
+# 首次运行只建基线报 0；重启计数归零时差分=当前计数；UTC 日/月切换重置对应累计。
+net_counters() { # 输出 "rx tx" 字节
+  awk -F'[: ]+' 'NR>2 && $2!="lo" {rx+=$3; tx+=$11} END{printf "%.0f %.0f", rx, tx}' "$PROC_NET_DEV" 2>/dev/null
+}
+net_totals_gb() { # 输出 "今日出站GB 今日入站GB 本月出站GB"
+  mkdir -p "$INSTALL_DIR"
+  local day month rx tx sday smonth lrx ltx drx dtx mrx mtx
+  day="${IDLE_UTC_DAY:-$(TZ=UTC date '+%Y-%m-%d')}"; month="${IDLE_UTC_MONTH:-$(utc_month_key)}"
+  read -r rx tx <<EOF
+$(net_counters)
+EOF
+  rx="${rx:-0}"; tx="${tx:-0}"
+  sday=""; smonth=""; lrx=""; ltx=""; drx=0; dtx=0; mrx=0; mtx=0
+  [ -f "$NET_STATE_FILE" ] && read -r sday smonth lrx ltx drx dtx mrx mtx < "$NET_STATE_FILE" || true
+  if [ -n "$lrx" ]; then
+    local inc_rx inc_tx
+    if [ "$rx" -ge "$lrx" ] 2>/dev/null; then inc_rx=$((rx-lrx)); else inc_rx=$rx; fi
+    if [ "$tx" -ge "$ltx" ] 2>/dev/null; then inc_tx=$((tx-ltx)); else inc_tx=$tx; fi
+    [ "$sday" = "$day" ] || { drx=0; dtx=0; }
+    [ "$smonth" = "$month" ] || { mrx=0; mtx=0; }
+    drx=$((drx+inc_rx)); dtx=$((dtx+inc_tx)); mrx=$((mrx+inc_rx)); mtx=$((mtx+inc_tx))
+  fi
+  printf '%s %s %s %s %s %s %s %s\n' "$day" "$month" "$rx" "$tx" "$drx" "$dtx" "$mrx" "$mtx" > "$NET_STATE_FILE"
+  awk -v a="$dtx" -v b="$drx" -v c="$mtx" 'BEGIN{printf "%.3f %.3f %.3f", a/1e9, b/1e9, c/1e9}'
+}
+# 流量任务（真实工作，不刷假流量）：校验开发产物与网站文件，打包成
+# 本机缓存包并校验可读；真正的网络流量来自开发拉取/编译、网站对外
+# 服务和同步本身，网卡差分如实上报，不来回传文件凑数。
+run_traffic_job() {
+  mkdir -p "$INSTALL_DIR/cache"
+  local n=0 f
+  for f in "$DEV_DIR"/*.tar.gz; do
+    [ -f "$f" ] || continue
+    tar -tzf "$f" >/dev/null 2>&1 && n=$((n+1)) || echo "产物校验失败：$f"
+  done
+  if [ -s "$SITE_DIR/index.html" ] || [ "$n" -gt 0 ]; then
+    tar -czf "$INSTALL_DIR/cache/artifacts.tar.gz" -C "$INSTALL_DIR" \
+      $( [ -s "$SITE_DIR/index.html" ] && echo site ) \
+      $( [ "$n" -gt 0 ] && echo dev ) 2>/dev/null || true
+  fi
+  local sz=0; [ -f "$INSTALL_DIR/cache/artifacts.tar.gz" ] && sz=$(wc -c < "$INSTALL_DIR/cache/artifacts.tar.gz")
+  echo "流量任务完成：校验开发产物 $n 个，缓存包 $sz 字节；流量以网卡真实计数上报"
+}
 
 # 详情页运行情况（同步时上报快照，面板显示上次同步数据）：
 # CPU 占用（/proc/stat 两次采样）、已用内存、磁盘、负载、运行天数。
@@ -421,7 +465,7 @@ run_task() {
       if [ -s "$SITE_DIR/index.html" ]; then echo "网站自检：文件存在 $SITE_DIR/index.html"
       else echo "网站自检：还没布置（无 index.html）"; return 1; fi ;;
     dev_build)   run_dev_projects ;;
-    traffic_job) echo "真实备份/同步任务（骨架：待下一版）" ;;
+    traffic_job) run_traffic_job ;;
     *) echo "未知任务类型，拒绝执行：$type"; return 1 ;;
   esac
 }
@@ -586,6 +630,7 @@ menu() {
   done
 }
 
+[ -n "${IDLE_AGENT_LIB:-}" ] && return 0 2>/dev/null
 case "${1:-menu}" in
   --panel|--token) install_self "$@" ;;
   sync) load_conf; sync_once manual ;;
