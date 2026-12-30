@@ -74,9 +74,9 @@ jobs:
       - name: deploy
         run: npx -y wrangler@4 deploy
       - name: pass tunnel secrets from existing deployment secrets
-         run: |
-           printf '%s' "$CLOUDFLARE_API_TOKEN" | npx -y wrangler@4 secret put CF_TUNNEL_TOKEN
-              printf '%s' "$PANEL_DOMAIN" | npx -y wrangler@4 secret put PANEL_DOMAIN
+       run: |
+    printf '%s' "$CLOUDFLARE_API_TOKEN" | npx -y wrangler@4 secret put CF_TUNNEL_TOKEN
+    printf '%s' "$PANEL_DOMAIN" | npx -y wrangler@4 secret put PANEL_DOMAIN
      - name: set panel password secret if provided
           env:
           PANEL_PASSWORD: ${{ secrets.PANEL_PASSWORD }}
