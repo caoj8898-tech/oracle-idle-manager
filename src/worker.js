@@ -521,6 +521,18 @@ export default {
         note: '令牌只显示这一次；命令里的地址就是当前面板地址，不用改',
       }, 201);
     }
+    // 删除机器：详情页底部红色按钮 + 确认弹窗后才调用（取消不发请求）。
+    // 连同这台的任务记录和项目分配一起删；机器行删掉后它的小管家
+    // 令牌哈希随之消失，旧令牌再同步会被拒绝（401）。其他机器不动。
+    const del = path.match(/^\/api\/machines\/([\w-]+)$/);
+    if (del && req.method === 'DELETE') {
+      const m = await env.DB.prepare('SELECT id, name FROM machines WHERE id=?').bind(del[1]).first();
+      if (!m) return json({ error: 'machine not found' }, 404);
+      await env.DB.prepare('DELETE FROM tasks WHERE machine_id=?').bind(del[1]).run();
+      await env.DB.prepare('DELETE FROM machine_projects WHERE machine_id=?').bind(del[1]).run();
+      await env.DB.prepare('DELETE FROM machines WHERE id=?').bind(del[1]).run();
+      return json({ ok: true, deleted_id: m.id, deleted_name: m.name });
+    }
     // 「我换了IP，更新IP记录」按钮：只排队，不立刻联系机器。换 IP
     // 一般还在同一地区（如圣何塞），只是地址变了、国家通常不变；
     // 下次同步回送 recheck_country 标记，小管家查一次并补报后清除。

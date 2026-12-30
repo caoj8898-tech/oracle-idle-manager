@@ -1309,7 +1309,7 @@ await test('主屏幕图标与 manifest：路由、PNG、名称、页面引用�
   const html = panelHtml();
   for (const needle of ['rel="apple-touch-icon"','/apple-touch-icon.png',
       'rel="manifest"','/manifest.webmanifest','rel="icon"','theme-color',
-      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.9'])
+      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.10'])
     assert.ok(html.includes(needle), '页面缺少 ' + needle);
 });
 
@@ -1399,7 +1399,7 @@ await test('首页区域分组与详情页界面：国旗、无 Oracle 标记、
   assert.ok(row.indexOf('∞ 无限期') >= 0 || row.includes('aliveMeta'), '无限期在存活天数前');
   const agent = readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8');
   assert.ok(agent.includes('detect_cpu_percent') && agent.includes('cpu_percent'), '小管家上报详情运行数据');
-  assert.ok(agent.includes('v1.0.9'));
+  assert.ok(agent.includes('v1.0.10'));
 });
 
 
@@ -1473,6 +1473,69 @@ await test('自动地区决定分组，区域标题带服务商，手动备用�
   assert.ok(html.includes('data-geo-save'), '详情页可填手动备用');
   const row = html.slice(html.indexOf('function instanceRow'), html.indexOf('function regionCard'));
   assert.ok(!row.includes('geo.provider'), '实例行不重复服务商');
+});
+
+await test('删除机器：连同任务/项目分配一起删，令牌失效，另一台不受影响', async () => {
+  const env6 = makeEnv();
+  let r = await call(env6, '/api/login', post({ password: 'test-password' }));
+  const c6 = r.headers.get('set-cookie').split(';')[0];
+  const mk = async (name) => {
+    const rr = await call(env6, '/api/machines', post({ name, account_type: 'free' }, { cookie: c6 }));
+    return rr.json();
+  };
+  const a = await mk('待删机'); const b = await mk('保留机');
+  const tokA = a.install_command.match(/--token (\S+)/)[1];
+  const tokB = b.install_command.match(/--token (\S+)/)[1];
+  // 给两台都排一个布置任务（产生 tasks 记录），并触发自动项目分配
+  for (const m of [a, b]) {
+    r = await call(env6, `/api/machines/${m.id}/site/deploy`, post({ template: '极简博客' }, { cookie: c6 }));
+    assert.equal(r.status, 200);
+  }
+  let list = await (await call(env6, '/api/machines', { headers: { cookie: c6 } })).json();
+  assert.equal(list.machines.length, 2);
+  assert.ok(list.machines.every((x) => x.recent_tasks.length >= 1 && x.dev_projects.length >= 1));
+  // 未登录删除被拒绝，机器还在
+  r = await call(env6, `/api/machines/${a.id}`, { method: 'DELETE' });
+  assert.equal(r.status, 401, '未登录不能删');
+  list = await (await call(env6, '/api/machines', { headers: { cookie: c6 } })).json();
+  assert.equal(list.machines.length, 2, '未登录删除后两台都还在');
+  // 登录后删除待删机
+  r = await call(env6, `/api/machines/${a.id}`, { method: 'DELETE', headers: { cookie: c6 } });
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).deleted_name, '待删机');
+  list = await (await call(env6, '/api/machines', { headers: { cookie: c6 } })).json();
+  assert.deepEqual(list.machines.map((x) => x.id), [b.id], '只剩保留机');
+  assert.ok(list.machines[0].recent_tasks.length >= 1, '保留机任务不受影响');
+  assert.ok(list.machines[0].dev_projects.length >= 1, '保留机项目分配不受影响');
+  // 被删机的旧令牌失效，保留机令牌照常同步
+  r = await call(env6, '/api/agent/sync', post({ event: 'manual' }, { authorization: `Bearer ${tokA}` }));
+  assert.equal(r.status, 401, '删除后旧令牌失效');
+  r = await call(env6, '/api/agent/sync', post({ event: 'manual' }, { authorization: `Bearer ${tokB}` }));
+  assert.equal(r.status, 200, '保留机令牌照常可用');
+  // 重复删除同一台返回 404，不误伤保留机
+  r = await call(env6, `/api/machines/${a.id}`, { method: 'DELETE', headers: { cookie: c6 } });
+  assert.equal(r.status, 404);
+  list = await (await call(env6, '/api/machines', { headers: { cookie: c6 } })).json();
+  assert.equal(list.machines.length, 1);
+});
+await test('删除确认弹窗：显示机器名，取消不调用接口，确认才删', () => {
+  const html = panelHtml();
+  for (const k of ['删除这台机器', 'data-delete-machine', 'id="delete-mask"',
+    'id="delete-cancel"', 'id="delete-confirm"', '确认删除', "method:'DELETE'",
+    'button.danger', '#ff3b30', 'v1.0.10'])
+    assert.ok(html.includes(k), '界面缺少 ' + k);
+  // 删除按钮在详情页最底部（开关卡片之后）
+  const detail = html.slice(html.indexOf('function detailHtml'), html.indexOf('function openDetail'));
+  assert.ok(detail.indexOf('data-delete-machine') > detail.indexOf('存活天数（手动改）'),
+    '删除按钮应在详情页底部');
+  // 取消处理只关弹窗，不发请求（取消无操作）
+  const bind = html.slice(html.indexOf('function bindDeleteMachine'), html.indexOf('function bindRegionSave'));
+  const cancelLine = bind.split('\n').find((l) => l.includes("$('#delete-cancel').onclick"));
+  assert.ok(cancelLine && !cancelLine.includes('api('), '点取消不能调用删除接口');
+  assert.ok(bind.includes("$('#delete-text').textContent='确定删除「'+m.name+'」"),
+    '确认弹窗要显示机器名');
+  assert.ok(bind.includes("$('#delete-cancel').focus()"), '默认焦点在取消防误触');
+  assert.ok(bind.includes('closeDetail(); load();'), '删除成功回首页刷新');
 });
 
 console.log(`\n结果：${passed} 通过，${failed} 失败`);

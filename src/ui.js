@@ -113,6 +113,12 @@ export function panelHtml() {
     .region-machines.c1{grid-template-columns:1fr}
   }
   .backlink{color:var(--blue);font-size:15px;background:none;padding:4px 0}
+  button.danger{background:#ff3b30;color:#fff;width:100%}
+  .modal-mask{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;z-index:60;align-items:center;justify-content:center;padding:20px}
+  .modal{background:var(--card);color:var(--text);border-radius:18px;padding:20px;max-width:360px;width:100%;box-shadow:0 12px 40px rgba(0,0,0,.25)}
+  .modal h3{margin:0 0 8px;font-size:17px}
+  .modal .btns{display:flex;gap:10px;margin-top:18px}
+  .modal .btns button{flex:1}
   .detail-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
   .stat .lab{color:var(--muted);font-size:12px}
   .stat .val{font-size:19px;font-weight:700;margin-top:2px}
@@ -226,7 +232,13 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.9</footer>
+<footer>Oracle实例闲置管家 v1.0.10</footer>
+<div class="modal-mask" id="delete-mask"><div class="modal" role="alertdialog" aria-modal="true">
+  <h3>删除这台机器？</h3>
+  <div class="muted" id="delete-text"></div>
+  <div class="btns"><button class="ghost" id="delete-cancel" type="button">取消</button>
+  <button class="danger" id="delete-confirm" type="button" style="width:auto">确认删除</button></div>
+</div></div>
 <div class="toast" id="toast"></div>
 <script>
 const $=s=>document.querySelector(s);
@@ -481,7 +493,9 @@ function detailHtml(m){
   '<div class="row"><span>存活天数（手动改）</span><span class="alive-edit">'+
     '<input type="number" min="1" step="1" data-alive-input="'+m.id+'" value="'+(m.alive_days||1)+'">'+
     '<button class="ghost" data-alive-save="'+m.id+'">保存</button></span></div>'+
-  '</section>';
+  '</section>'+
+  '<section class="card" style="margin-top:14px"><button class="danger" data-delete-machine="'+m.id+'" type="button">删除这台机器</button>'+
+  '<p class="muted">只删面板里的这台记录、任务和项目分配，它的小管家令牌随之失效；不影响 Oracle 实例本身，也不影响其他机器。</p></section>';
 }
 function openDetail(id){
   const m=(window.__machines||[]).find(x=>x.id===id); if(!m)return;
@@ -489,13 +503,35 @@ function openDetail(id){
   const d=$('#detail'); d.innerHTML=detailHtml(m); d.hidden=false;
   $('#home-view').hidden=true; $('#settings-view').hidden=true;
   $('#detail-back').onclick=closeDetail;
-  bindSwitches(); bindDeploy(); bindAliveSave(); bindCountry(); bindLang(); bindRegionSave(); bindGeoSave();
+  bindSwitches(); bindDeploy(); bindAliveSave(); bindCountry(); bindLang(); bindRegionSave(); bindGeoSave(); bindDeleteMachine(m);
   window.scrollTo(0,0);
 }
 function closeDetail(){
   window.__detailId=null;
   $('#detail').hidden=true; $('#detail').innerHTML='';
   showHome();
+}
+// 删除机器：先弹确认框（显示机器名），点取消只关弹窗、不发任何请求；
+// 点确认删除才调用 DELETE，成功回首页刷新，其他机器不受影响。
+function bindDeleteMachine(m){
+  const btn=document.querySelector('[data-delete-machine="'+m.id+'"]'); if(!btn)return;
+  const mask=$('#delete-mask');
+  const close=()=>{ mask.style.display='none'; };
+  btn.onclick=()=>{
+    $('#delete-text').textContent='确定删除「'+m.name+'」吗？面板里的这台记录、任务和项目分配会一起删掉，它的小管家令牌随之失效。Oracle 实例本身和其他机器不受影响。';
+    mask.style.display='flex';
+    $('#delete-cancel').focus(); // 默认焦点在取消，防误按回车删掉
+  };
+  $('#delete-cancel').onclick=close; // 取消：什么都不做，不调用接口
+  mask.onclick=(e)=>{ if(e.target===mask) close(); };
+  $('#delete-confirm').onclick=async()=>{
+    const c=$('#delete-confirm'); c.disabled=true;
+    try{
+      await api('/api/machines/'+m.id,{method:'DELETE'});
+      close(); toast('已删除「'+m.name+'」'); closeDetail(); load();
+    }catch(e){ toast('删除失败：'+e.message); }
+    finally{ c.disabled=false; }
+  };
 }
 function bindRegionSave(){
   document.querySelectorAll('[data-region-save]').forEach(b=>b.onclick=async()=>{
