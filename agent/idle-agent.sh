@@ -9,7 +9,7 @@
 # 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
 set -u
 
-VERSION="v1.0.16"
+VERSION="v1.0.17"
 INSTALL_DIR="${IDLE_AGENT_DIR:-/opt/idle-agent}"
 SITE_DIR="$INSTALL_DIR/site"
 CONF="$INSTALL_DIR/agent.conf"
@@ -324,18 +324,31 @@ main{max-width:720px;margin:0 auto;padding:64px 24px}h1{font-size:40px}
 <p class="meta">$etemplate</p><p>Welcome.</p></div></main></body></html>
 EOF
   [ -s "$SITE_DIR/index.html" ] || { echo "布置失败：网站文件写入失败"; return 1; }
-  # 轻量静态服务：root 且 80 空闲用 80，否则 8080；无 systemd/python3 时只落文件并说明
+  # 轻量静态服务：网站端口只用 60000 以上（60000 以下留给节点，
+  # 绝不用 80/8080 等低端口）。从随机起点在 60001~65535 里顺序
+  # 找空闲端口，启动后健康检查；起不来就换下一个继续试。
+  # 无 systemd/python3 时只落文件并说明。
   if ! command -v python3 >/dev/null 2>&1; then
     echo "已布置（文件已生成，未启动服务：本机没有 python3）"; return 0; fi
   if ! command -v systemctl >/dev/null 2>&1 || [ "$(id -u)" != "0" ]; then
     echo "已布置（文件已生成，未启动服务：无 systemd 或非 root 运行）"; return 0; fi
-  local port=8080
-  if [ -n "${IDLE_SITE_PORT:-}" ]; then port="$IDLE_SITE_PORT"
-  elif port_free 80; then port=80
-  elif ! port_free 8080; then echo "已布置（文件已生成，未启动服务：80 和 8080 端口都被占用）"; return 0; fi
   local py; py="$(command -v python3)"
   mkdir -p "$SYSTEMD_DIR" 2>/dev/null || true
-  cat > "$SYSTEMD_DIR/idle-site.service" <<EOF
+  # 先停掉自己旧的网站服务，免得它占着的端口被当成别人占用；
+  # 只停 idle-site，不碰机器上其它服务/节点。
+  systemctl stop idle-site.service >/dev/null 2>&1 || true
+  local start tries=0 port
+  start=$((60001 + RANDOM % 5535))
+  # 测试可指定端口，但同样只接受 60000 以上，低端口一律忽略。
+  case "${IDLE_SITE_PORT:-}" in
+    ''|*[!0-9]*) ;;
+    *) [ "$IDLE_SITE_PORT" -gt 60000 ] && [ "$IDLE_SITE_PORT" -le 65535 ] && start="$IDLE_SITE_PORT" ;;
+  esac
+  port="$start"
+  while [ "$tries" -lt 200 ]; do
+    tries=$((tries + 1))
+    if port_free "$port"; then
+      cat > "$SYSTEMD_DIR/idle-site.service" <<EOF
 [Unit]
 Description=Oracle idle manager static site
 After=network.target
@@ -345,13 +358,27 @@ Restart=on-failure
 [Install]
 WantedBy=multi-user.target
 EOF
-  systemctl daemon-reload 2>/dev/null || true
-  if ! systemctl enable --now idle-site.service >/dev/null 2>&1; then
-    echo "已布置（文件已生成，服务启动失败：systemctl enable idle-site 失败）"; return 0; fi
-  SITE_PORT="$port"
-  if curl -fsS --max-time 3 --retry 5 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$port/" >/dev/null 2>&1; then
-    echo "已布置（端口 $port，健康检查通过）"; return 0; fi
-  echo "已布置（文件已生成，服务已启动但健康检查未通过：127.0.0.1:$port 无响应）"; return 0
+      systemctl daemon-reload 2>/dev/null || true
+      systemctl enable idle-site.service >/dev/null 2>&1 || true
+      if systemctl restart idle-site.service >/dev/null 2>&1; then
+        # 本机防火墙放行这个端口（甲骨文镜像自带 iptables 拦截）；
+        # 云端安全列表还要 Alex 在甲骨文控制台放行同一端口。
+        if command -v iptables >/dev/null 2>&1; then
+          iptables -C INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null \
+            || iptables -I INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null || true
+        fi
+        SITE_PORT="$port"
+        if curl -fsS --max-time 3 --retry 5 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$port/" >/dev/null 2>&1; then
+          echo "已布置（端口 $port，健康检查通过；请在甲骨文安全列表放行该端口才能公网打开）"; return 0; fi
+        # 服务在跑但本机没响应：保留这个端口如实上报，不乱换。
+        if systemctl is-active --quiet idle-site.service 2>/dev/null; then
+          echo "已布置（文件已生成，服务已启动但健康检查未通过：127.0.0.1:$port 无响应）"; return 0; fi
+      fi
+      systemctl stop idle-site.service >/dev/null 2>&1 || true
+    fi
+    port=$((port + 1)); [ "$port" -gt 65535 ] && port=60001
+  done
+  echo "已布置（文件已生成，未启动服务：60001~65535 里没找到能启动的空闲端口）"; return 0
 }
 # 解析同步回送的 commands，逐条执行 site_deploy，结果进队列待补报
 execute_commands() { # execute_commands 响应JSON -> 有结果进队列返回0

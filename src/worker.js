@@ -392,6 +392,37 @@ export default {
           beijingString(), syncEvent,
           syncsToday + 1, day, m.id).run();
       const quota = await quotaState(env);
+      // 自动重布置：旧版小管家因端口被占报「未启动服务」的机器，
+      // 这次同步自动重新排一条布置任务（新版小管家只在 60000
+      // 以上找端口）。小管家已是最新版还报未启动（多半没 python3/
+      // systemd）就不再自动排，免得每次同步循环重排。
+      {
+        const cur = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
+        const reportedVer = sanitizeOsText(b.agent_version, 20) || cur.agent_version || '';
+        if (quota.monitor_on && cur.site_enabled
+          && String(cur.site_status || '').includes('未启动服务')
+          && reportedVer !== 'v1.0.17') {
+          const existing = await env.DB.prepare(
+            "SELECT id FROM tasks WHERE machine_id=? AND type='site_deploy' AND status IN ('pending','dispatched') LIMIT 1"
+          ).bind(m.id).first();
+          if (!existing) {
+            const match = resolveCountry({
+              countryMode: cur.country_mode, countryCode: cur.country_code,
+              detectedCountry: cur.detected_country,
+              autoMatch: cur.auto_match === undefined || cur.auto_match === null ? true : !!cur.auto_match,
+            });
+            await env.DB.prepare('INSERT INTO tasks(id, machine_id, type, payload, created_at, updated_at) VALUES(?,?,?,?,?,?)')
+              .bind(uid(), m.id, 'site_deploy',
+                JSON.stringify({ template: cur.site_template || match.templates[0] || '极简博客',
+                  title: cur.site_title || 'My Site', domain: cur.site_domain || '',
+                  language: resolveLanguage({ languageCode: cur.language_code, countryMatch: match }).language,
+                  style_label: match.style_label, country: match.effective_country, auto_redeploy: true }),
+                nowIso(), nowIso()).run();
+            await env.DB.prepare("UPDATE machines SET site_status='布置排队中（等待小管家同步）', config_pending=1, pending_since=? WHERE id=?")
+              .bind(beijingString(), m.id).run();
+          }
+        }
+      }
       // 暂停状态也在这次同步送达：小管家收到后不再开始新任务，
       // 暂停期间不派发排队命令（命令留着，恢复后下次同步再送）。
       let commands = [];
@@ -407,7 +438,7 @@ export default {
       }
       const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.16',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.17',
         config: {
           timezone: normalizeTimezone(fresh.timezone),
           timer_calendar: timerCalendarLines(fresh.timezone),
@@ -467,7 +498,7 @@ export default {
       const regions = groupMachinesByRegion(views, regionOrder)
         .map((g) => ({ key: g.key, provider: g.provider, name: g.name, name_en: g.name_en, code: g.code, country: g.country,
           machine_ids: g.machines.map((x) => x.id) }));
-      return json({ version: 'v1.0.16', app_name: await appName(env), machines: views, regions,
+      return json({ version: 'v1.0.17', app_name: await appName(env), machines: views, regions,
         region_order: regionOrder, quota: await quotaState(env),
         languages: LANGUAGES });
     }

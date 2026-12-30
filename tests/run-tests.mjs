@@ -366,7 +366,7 @@ await test('一台机器的开关不影响另一台', async () => {
   const a = machines.find((m) => m.id === machineA);
   const b = machines.find((m) => m.id === machineB);
   assert.equal(a.traffic_enabled, 1);
-  assert.equal(b.traffic_enabled, 1); // v1.0.16 流量任务默认开
+  assert.equal(b.traffic_enabled, 1); // v1.0.17 流量任务默认开
   assert.equal(b.dev_enabled, 1);
   assert.ok(a.progress.targetGB >= 500 && a.progress.targetGB <= 1000);
 });
@@ -415,7 +415,7 @@ await test('配置待下发：改开关/布置网站先排队，下次同步送�
   // 旧小管家丢命令：下次同步重发同一条（幂等），不再永久排队
   const j2 = await (await syncA()).json();
   assert.equal(j2.commands.length, 1); assert.equal(j2.commands[0].id, j.commands[0].id);
-  assert.equal(j2.agent_version, 'v1.0.16');
+  assert.equal(j2.agent_version, 'v1.0.17');
   // 下一次同步把命令执行结果送回来 -> 状态变已布置，不再排队
   r = await syncA({ task_results: [{ id: j.commands[0].id, ok: true,
     result: '已布置（端口 80，健康检查通过）', site_status: '已布置（端口 80，健康检查通过）' }] });
@@ -1318,7 +1318,7 @@ await test('主屏幕图标与 manifest：路由、PNG、名称、页面引用�
   const html = panelHtml();
   for (const needle of ['rel="apple-touch-icon"','/apple-touch-icon.png',
       'rel="manifest"','/manifest.webmanifest','rel="icon"','theme-color',
-      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.16'])
+      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.17'])
     assert.ok(html.includes(needle), '页面缺少 ' + needle);
 });
 
@@ -1408,7 +1408,7 @@ await test('首页区域分组与详情页界面：国旗、无 Oracle 标记、
   assert.ok(row.indexOf('∞ 无限期') >= 0 || row.includes('aliveMeta'), '无限期在存活天数前');
   const agent = readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8');
   assert.ok(agent.includes('detect_cpu_percent') && agent.includes('cpu_percent'), '小管家上报详情运行数据');
-  assert.ok(agent.includes('v1.0.16'));
+  assert.ok(agent.includes('v1.0.17'));
 });
 
 
@@ -1531,7 +1531,7 @@ await test('删除确认弹窗：显示机器名，取消不调用接口，确�
   const html = panelHtml();
   for (const k of ['删除这台机器', 'data-delete-machine', 'id="delete-mask"',
     'id="delete-cancel"', 'id="delete-confirm"', '确认删除', "method:'DELETE'",
-    'button.danger', '#ff3b30', 'v1.0.16'])
+    'button.danger', '#ff3b30', 'v1.0.17'])
     assert.ok(html.includes(k), '界面缺少 ' + k);
   // 删除按钮在详情页最底部（开关卡片之后）
   const detail = html.slice(html.indexOf('function detailHtml'), html.indexOf('function openDetail'));
@@ -1611,10 +1611,10 @@ await test('下拉刷新照 vpscf：胶囊/阈值/版本对比/桌面手动刷�
     "$('#refresh-btn').onclick=()=>ptrRefresh()", 'idlePanelLastVersion'])
     assert.ok(html.includes(k), '下拉刷新缺少 ' + k);
   const list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
-  assert.equal(list.version, 'v1.0.16', '/api/machines 要回版本号供下拉对比');
+  assert.equal(list.version, 'v1.0.17', '/api/machines 要回版本号供下拉对比');
 });
 
-await test('v1.0.16 去重/中文任务/打开网站入口/立即布置/toast不重叠/下次同步说明', async () => {
+await test('v1.0.17 去重/中文任务/打开网站入口/立即布置/toast不重叠/下次同步说明', async () => {
   const html = panelHtml();
   for (const k of ['布置网站','已下发','打开网站↗','布置后这里出现打开入口','siteEntry',
     '立即布置','--upgrade-existing','location.origin','小管家版本','未上报（旧版小管家','复制命令','面板不能主动唤醒机器',
@@ -1683,10 +1683,10 @@ await test('旧版小管家救活：--upgrade-existing 保留令牌升级，同�
       res.setHeader('content-type', 'application/json');
       if ((b.task_results || []).length) {
         reported = b.task_results[0];
-        res.end(JSON.stringify({ ok: true, paused: false, commands: [], agent_version: 'v1.0.16',
+        res.end(JSON.stringify({ ok: true, paused: false, commands: [], agent_version: 'v1.0.17',
           config: { site_enabled: true, dev_enabled: true, traffic_enabled: true, sync_detail: 'summary', recheck_country: false, dev_projects: [] } }));
       } else {
-        res.end(JSON.stringify({ ok: true, paused: false, agent_version: 'v1.0.16',
+        res.end(JSON.stringify({ ok: true, paused: false, agent_version: 'v1.0.17',
           commands: [{ id: 'task-old-1', type: 'site_deploy', status: 'dispatched',
             payload: JSON.stringify({ template: '极简博客', title: 'My Site', language: 'en-GB' }) }],
           config: { site_enabled: true, dev_enabled: true, traffic_enabled: true, sync_detail: 'summary', recheck_country: false, dev_projects: [] } }));
@@ -1700,19 +1700,19 @@ await test('旧版小管家救活：--upgrade-existing 保留令牌升级，同�
     const out = await new Promise((resolve, reject) => execFile('bash',
       ['-c', `curl -fsSL ${origin}/agent/idle-agent.sh | bash -s -- --upgrade-existing`],
       { env: { ...process.env, IDLE_AGENT_DIR: dir, IDLE_SYSTEMD_DIR: dir + '/systemd',
-               IDLE_SITE_PORT: '18099', PATH: fakebin + ':' + process.env.PATH },
+               IDLE_SITE_PORT: '61099', PATH: fakebin + ':' + process.env.PATH },
         timeout: 60000 },
       (e, stdout, stderr) => e ? reject(new Error(stdout + stderr)) : resolve(stdout)));
-    assert.match(out, /小管家已升级到 v1\.0\.16/);
+    assert.match(out, /小管家已升级到 v1\.0\.17/);
     assert.match(out, /执行网站布置/);
     assert.ok(reported && reported.id === 'task-old-1' && reported.ok === true,
       '布置结果要在同轮同步回传: ' + JSON.stringify(reported));
     assert.match(reported.site_status, /已布置/);
     assert.ok(fs.existsSync(dir + '/site/index.html'), '网站文件已生成');
-    assert.match(fs.readFileSync(dir + '/idle-agent.sh', 'utf8'), /VERSION="v1\.0\.16"/);
+    assert.match(fs.readFileSync(dir + '/idle-agent.sh', 'utf8'), /VERSION="v1\.0\.17"/);
     assert.ok(fs.existsSync(dir + '/idle-agent.sh.bak'), '旧脚本有备份');
     assert.match(fs.readFileSync(dir + '/agent.conf', 'utf8'), /AGENT_TOKEN=test-token-keep/, '令牌保留不用重填');
-    assert.ok(syncBodies.every((b) => b.agent_version === 'v1.0.16'), '新版同步上报 agent_version');
+    assert.ok(syncBodies.every((b) => b.agent_version === 'v1.0.17'), '新版同步上报 agent_version');
   } finally { server.close(); }
   // 面板落库 agent_version；旧版不上报时保留空，详情显示未上报（旧版）
   const env8 = makeEnv();
@@ -1724,10 +1724,10 @@ await test('旧版小管家救活：--upgrade-existing 保留令牌升级，同�
   await sync8(); // 旧版形态：不带 agent_version
   let list = await (await call(env8, '/api/machines', { headers: { cookie: c8 } })).json();
   assert.equal(list.machines.find((x) => x.id === mk.id).agent_version, '');
-  const j = await (await sync8({ agent_version: 'v1.0.16' })).json();
-  assert.equal(j.agent_version, 'v1.0.16');
+  const j = await (await sync8({ agent_version: 'v1.0.17' })).json();
+  assert.equal(j.agent_version, 'v1.0.17');
   list = await (await call(env8, '/api/machines', { headers: { cookie: c8 } })).json();
-  assert.equal(list.machines.find((x) => x.id === mk.id).agent_version, 'v1.0.16');
+  assert.equal(list.machines.find((x) => x.id === mk.id).agent_version, 'v1.0.17');
 });
 
 
@@ -1752,6 +1752,71 @@ await test('详情页刷新按钮 + 详情下拉刷新，同查新版逻辑', ()
   assert.equal(mk({ '#login-card': 1 }), false, '登录页不下拉刷新');
 });
 
+
+
+await test('v1.0.17 网站端口只用60000以上：占用自动换、健康检查、安全列表提醒、未启动自动重布置', async () => {
+  const fs = await import('node:fs'); const os = await import('node:os');
+  const http = await import('node:http');
+  const { execFileSync } = await import('node:child_process');
+  const dir = fs.mkdtempSync(os.tmpdir() + '/idle-port-');
+  const fakebin = dir + '/bin'; fs.mkdirSync(fakebin);
+  // 假 systemctl：restart 时按 unit 里的端口真起 python 静态服务，stop 杀掉
+  fs.writeFileSync(fakebin + '/systemctl', `#!/bin/sh
+case "$1" in
+  stop) [ -f ${dir}/site.pid ] && kill $(cat ${dir}/site.pid) 2>/dev/null; rm -f ${dir}/site.pid; exit 0;;
+  restart)
+    port=$(sed -n 's/.*http.server \\([0-9]*\\).*/\\1/p' ${dir}/systemd/idle-site.service | head -1)
+    nohup python3 -m http.server "$port" --directory ${dir}/site >/dev/null 2>&1 &
+    echo $! > ${dir}/site.pid; exit 0;;
+  is-active) [ -f ${dir}/site.pid ] && kill -0 $(cat ${dir}/site.pid) 2>/dev/null; exit $?;;
+  *) exit 0;;
+esac
+`, { mode: 0o755 });
+  const runDeploy = (envExtra) => execFileSync('bash', ['-c',
+    `export IDLE_AGENT_LIB=1 IDLE_AGENT_DIR=${dir} IDLE_SYSTEMD_DIR=${dir}/systemd PATH=${fakebin}:$PATH ${envExtra}; . agent/idle-agent.sh; deploy_site 极简博客 'My Site' en-GB`],
+    { encoding: 'utf8', timeout: 60000 }).trim();
+  // 占住起始端口 61001，应自动换到 61002 并健康检查通过
+  const blocker = http.createServer((req, res) => res.end('busy'));
+  await new Promise((r) => blocker.listen(61001, '0.0.0.0', r));
+  try {
+    const out = runDeploy('IDLE_SITE_PORT=61001');
+    assert.match(out, /已布置（端口 61002，健康检查通过/);
+    assert.match(out, /甲骨文安全列表放行该端口/);
+  } finally { blocker.close(); }
+  // 指定低端口 8080 必须被忽略，只用 60000 以上
+  const out2 = runDeploy('IDLE_SITE_PORT=8080');
+  const port2 = Number((out2.match(/端口 (\d+)/) || [])[1]);
+  assert.ok(port2 > 60000 && port2 <= 65535, '低端口指定要忽略，实际: ' + out2);
+  execFileSync('bash', ['-c', `[ -f ${dir}/site.pid ] && kill $(cat ${dir}/site.pid) 2>/dev/null; true`]);
+  const { AGENT_SCRIPT } = await import('../src/agent-script.js');
+  for (const k of ['60001 + RANDOM % 5535', 'iptables -I INPUT', '安全列表放行该端口'])
+    assert.ok(AGENT_SCRIPT.includes(k), '小管家缺少 ' + k);
+  assert.ok(!AGENT_SCRIPT.includes('port_free 80'), '不能再试 80 端口');
+  // 面板自动重布置：旧版报未启动服务 -> 下次同步自动排新任务；新版还报未启动不再循环排
+  const env9 = makeEnv();
+  let r = await call(env9, '/api/login', post({ password: 'test-password' }));
+  const c9 = r.headers.get('set-cookie').split(';')[0];
+  const mk = await (await call(env9, '/api/machines', post({ name: '端口机', account_type: 'free' }, { cookie: c9 }))).json();
+  const tok = mk.install_command.match(/--token (\S+)/)[1];
+  const sync9 = (body={}) => call(env9, '/api/agent/sync', post({ event:'manual', ...body }, { authorization: `Bearer ${tok}` }));
+  await call(env9, `/api/machines/${mk.id}/site/deploy`, post({template:'极简博客',title:'My Site'}, {cookie:c9}));
+  let j = await (await sync9({ agent_version:'v1.0.16' })).json();
+  let cmd = j.commands.filter((c)=>c.type==='site_deploy').pop();
+  assert.ok(cmd);
+  await sync9({ agent_version:'v1.0.16', task_results:[{id:cmd.id, ok:true,
+    result:'已布置（文件已生成，未启动服务：80 和 8080 端口都被占用）',
+    site_status:'已布置（文件已生成，未启动服务：80 和 8080 端口都被占用）'}] });
+  j = await (await sync9({ agent_version:'v1.0.16' })).json();
+  const redeploy = j.commands.filter((c)=>c.type==='site_deploy');
+  assert.equal(redeploy.length, 1, '未启动服务应自动重新排一条布置任务');
+  assert.notEqual(redeploy[0].id, cmd.id);
+  await sync9({ agent_version:'v1.0.17', task_results:[{id:redeploy[0].id, ok:true,
+    result:'已布置（文件已生成，未启动服务：本机没有 python3）',
+    site_status:'已布置（文件已生成，未启动服务：本机没有 python3）'}] });
+  j = await (await sync9({ agent_version:'v1.0.17' })).json();
+  assert.equal(j.commands.filter((c)=>c.type==='site_deploy').length, 0,
+    '新版还未启动不能每次同步循环重排');
+});
 
 console.log(`\n结果：${passed} 通过，${failed} 失败`);
 process.exit(failed ? 1 : 0);
