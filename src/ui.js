@@ -19,7 +19,7 @@ export function panelHtml() {
 <style>
   :root{--green:#30d158;--blue:#0a84ff;--bg:#f2f2f7;--card:#fff;--text:#1c1c1e;--muted:#8e8e93;--line:#e5e5ea}
   body.dark{--bg:#000;--card:#1c1c1e;--text:#f2f2f7;--muted:#98989f;--line:#38383a}
-  *{box-sizing:border-box} body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text)}
+  *{box-sizing:border-box} [hidden]{display:none!important} body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text)}
   header{padding:20px 16px 8px;max-width:1100px;margin:auto}
   h1{font-size:28px;margin:0} .sub{color:var(--muted);font-size:13px;margin-top:4px}
   main{max-width:1100px;margin:auto;padding:12px 16px 40px}
@@ -126,6 +126,13 @@ export function panelHtml() {
   .stat .lab{color:var(--muted);font-size:12px}
   .stat .val{font-size:19px;font-weight:700;margin-top:2px}
   .stat .val small{font-size:12px;color:var(--muted);font-weight:400}
+  .stat-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  .avg-pill{flex:none;font-size:12.5px;color:#12805c;border:1px solid rgba(18,128,92,.45);border-radius:999px;padding:3px 10px;white-space:nowrap}
+  body.dark .avg-pill{color:#30d158;border-color:rgba(48,209,88,.5)}
+  .net-row{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+  .acct-free{color:#12805c!important;font-weight:700;background:#e7f6ec!important}
+  body.dark .acct-free{color:#30d158!important;background:rgba(48,209,88,.14)!important}
+  .acct-upgraded{color:#0a66ff!important;font-weight:700}
   footer{text-align:center;color:var(--muted);font-size:12px;padding:0 16px 28px}
   @media (max-width:520px){html,body{overscroll-behavior-y:none}}
   #ptr{position:fixed;left:50%;top:6px;transform:translate(-50%,-56px);z-index:200;display:flex;align-items:center;gap:7px;background:rgba(255,255,255,.94);border:1px solid #d7e0ea;color:#3a7cc0;font-size:13px;border-radius:999px;padding:6px 14px;box-shadow:0 4px 16px rgba(20,40,70,.14);pointer-events:none;transition:transform .18s ease}
@@ -261,7 +268,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.30</footer>
+<footer>Oracle实例闲置管家 v1.0.31</footer>
 <div class="modal-mask" id="delete-mask"><div class="modal" role="alertdialog" aria-modal="true">
   <h3>删除这台机器？</h3>
   <div class="muted" id="delete-text"></div>
@@ -403,6 +410,11 @@ function archBadge(m){
   if(a==='AMD')return '<span class="arch-badge arch-amd">AMD</span>';
   return '<span class="arch-badge" style="background:var(--line);color:var(--muted)">待识别</span>';
 }
+function acctBadge(m){
+  return m.account_type==='upgraded'
+    ? '<span class="badge acct-upgraded">升级号</span>'
+    : '<span class="badge acct-free">免费号</span>';
+}
 function osLine(m){
   return '<div class="osline">'+osIcon(m.os_pretty)+'<span>'+esc(m.os_pretty||'系统待同步识别')+
     (m.arch?' · '+esc(m.arch):'')+(m.kernel?' · 内核 '+esc(m.kernel):'')+'</span></div>';
@@ -426,7 +438,7 @@ function instanceRow(m){
   return '<div class="inst" data-open-detail="'+m.id+'" role="button" tabindex="0">'+
   '<div class="inst-head"><span class="dot'+(online?'':' off')+'"></span>'+
   '<span class="inst-name">'+esc(m.name)+'</span>'+archBadge(m)+
-  '<span class="badge">'+(m.account_type==='upgraded'?'升级号':'免费号')+'</span>'+
+  acctBadge(m)+
   '<span class="online">'+(online?'在线':'尚未同步')+'</span></div>'+
   osLine(m)+
    '<div class="slimline"><span class="k">今日出站 '+fmtTraffic(m.today_up_gb)+'</span>'+
@@ -455,6 +467,7 @@ function regionCard(g, byId){
 }
 function fmtTraffic(gb){var v=Math.max(0,Number(gb)||0);return (Math.round(v*1000)/1000)+' GB'}
 function fmtNum(v,unit){return (v===null||v===undefined||v==='')?'待同步':(Math.round(Number(v)*10)/10+(unit||''))}
+function avgPill(t){return t?'<span class="avg-pill">'+esc(t)+'</span>':''}
 function pctBar(pct,color){const w=Math.max(0,Math.min(100,Number(pct)||0));
   return '<div class="bar"><i style="width:'+w+'%'+(color?';background:'+color:'')+'"></i></div>'}
 // 实例详情页：点首页实例进入，看具体运行情况和数据。
@@ -463,6 +476,7 @@ function detailHtml(m){
   const p=m.progress, cm=m.country_match||{};
   const memTotal=m.ram_mb?Math.round(m.ram_mb/102.4)/10:null;
   const memUsed=m.mem_used_mb!=null?Math.round(m.mem_used_mb/102.4)/10:null;
+  const avg=m.metric_avg_1h||null;
   const tasks=(m.recent_tasks||[]).slice(0,5);
   const taskName={'site_deploy':'布置网站','dev_assign':'分配开发项目','traffic_job':'流量任务','site_check':'网站自检','dev_build':'开发任务'};
   const taskRows=tasks.length?tasks.map(t=>'<div class="row"><span>'+esc(taskName[t.type]||t.type)+'</span><span class="muted">'+
@@ -475,27 +489,30 @@ function detailHtml(m){
   '<button class="backlink" id="detail-back">‹ 返回</button>'+
   '<button class="ghost" id="detail-refresh" type="button">刷新</button></div>'+
   '<section class="card" style="margin-top:6px"><h2 style="display:flex;align-items:center;gap:8px">'+
-  '<span class="dot'+(m.last_sync_at?'':' off')+'"></span>'+esc(m.name)+archBadge(m)+'</h2>'+
+  '<span class="dot'+(m.last_sync_at?'':' off')+'"></span>'+esc(m.name)+archBadge(m)+acctBadge(m)+'</h2>'+
   '<div class="muted" style="display:flex;align-items:center;gap:6px">'+flagSvg(m.region_country||cm.effective_country||m.detected_country)+
   '<span>'+esc(((m.geo&&m.geo.provider)?m.geo.provider+' · ':'')+((m.geo&&m.geo.region_zh)||m.region_name||'未分区域')+
   ((m.geo&&m.geo.region_en)?' / '+m.geo.region_en:'')+(m.region_code?' '+m.region_code:''))+' · '+
-  (m.account_type==='upgraded'?'升级号':'免费号')+' · '+(m.last_sync_at?'在线（上次同步 '+esc(m.last_sync_at)+' 北京时间）':'尚未同步')+'</span></div>'+
+  (m.last_sync_at?'在线（上次同步 '+esc(m.last_sync_at)+' 北京时间）':'尚未同步')+'</span></div>'+
   osLine(m)+
   '<div class="inst-meta">'+aliveMeta(m)+'<span>'+esc(m.data_as_of)+'</span>'+
   ((m.config_pending||m.pending_count)?'<span><b>有待下发</b>：下次签到时送达（几分钟内）</span>':'')+'</div>'+
   '<div class="muted">网速档案：'+esc(m.speed_label)+' · 任务固定 UTC 白天 07:30~20:00 启动（'+esc(m.window_beijing)+'），UTC 凌晨不运行</div></section>'+
 
   '<section class="card" style="margin-top:14px"><h2>运行情况</h2><div class="detail-grid">'+
-  '<div class="stat"><div class="lab">CPU</div><div class="val">'+fmtNum(m.cpu_percent,'<small> %</small>')+
-  (m.cpu_cores?'<small> · '+m.cpu_cores+' 核</small>':'')+'</div>'+pctBar(m.cpu_percent)+'</div>'+
-  '<div class="stat"><div class="lab">内存</div><div class="val">'+(memUsed!=null?memUsed:'待同步')+
-  (memTotal?'<small> / '+memTotal+' GB</small>':'')+'</div>'+pctBar(memUsed!=null&&memTotal?memUsed/memTotal*100:0)+'</div>'+
-  '<div class="stat"><div class="lab">磁盘</div><div class="val">'+fmtNum(m.disk_used_gb)+
-  (m.disk_total_gb?'<small> / '+fmtNum(m.disk_total_gb)+' GB</small>':'')+'</div>'+
+  '<div class="stat"><div class="lab">CPU</div><div class="stat-head"><div class="val">'+fmtNum(m.cpu_percent,'<small> %</small>')+
+  (m.cpu_cores?'<small> · '+m.cpu_cores+' 核</small>':'')+'</div>'+avgPill(avg&&avg.cpu_percent!=null?'平均 '+fmtNum(avg.cpu_percent)+' %':'')+'</div>'+pctBar(m.cpu_percent)+'</div>'+
+  '<div class="stat"><div class="lab">内存</div><div class="stat-head"><div class="val">'+(memUsed!=null?memUsed:'待同步')+
+  (memTotal?'<small> / '+memTotal+' GB</small>':'')+'</div>'+avgPill(avg&&avg.mem_used_mb!=null?'平均 '+(Math.round(avg.mem_used_mb/102.4)/10)+' GB':'')+'</div>'+pctBar(memUsed!=null&&memTotal?memUsed/memTotal*100:0)+'</div>'+
+  '<div class="stat"><div class="lab">磁盘</div><div class="stat-head"><div class="val">'+fmtNum(m.disk_used_gb)+
+  (m.disk_total_gb?'<small> / '+fmtNum(m.disk_total_gb)+' GB</small>':'')+'</div>'+avgPill(avg&&avg.disk_used_gb!=null?'平均 '+fmtNum(avg.disk_used_gb)+' GB':'')+'</div>'+
   pctBar(m.disk_used_gb!=null&&m.disk_total_gb?m.disk_used_gb/m.disk_total_gb*100:0,'#ff9f0a')+'</div>'+
-  '<div class="stat"><div class="lab">负载 / 运行</div><div class="val">'+fmtNum(m.load_avg)+
-  (m.uptime_days!=null?'<small> · 已运行 '+fmtNum(m.uptime_days)+' 天</small>':'')+'</div>'+pctBar(0)+'</div>'+
-  '</div><p class="muted">数据截至上次任务同步，没上报过的显示待同步，不编造数字。</p></section>'+
+  '<div class="stat"><div class="lab">负载 / 运行</div><div class="stat-head"><div class="val">'+fmtNum(m.load_avg)+
+  (m.uptime_days!=null?'<small> · 已运行 '+fmtNum(m.uptime_days)+' 天</small>':'')+'</div>'+avgPill(avg&&avg.load_avg!=null?'平均 '+(Math.round(avg.load_avg*100)/100):'')+'</div>'+pctBar(m.cpu_cores&&m.load_avg!=null?m.load_avg/m.cpu_cores*100:0)+'</div>'+
+  '</div><div class="net-row"><div class="lab" style="color:var(--muted);font-size:12px">网速</div>'+
+  '<div class="stat-head"><div class="val" style="font-size:19px;font-weight:700">↑ '+fmtNum(m.net_up_mbps)+'　↓ '+fmtNum(m.net_down_mbps)+' <small style="font-size:12px;color:var(--muted);font-weight:400">Mbps</small></div>'+
+  avgPill(avg&&(avg.net_up_mbps!=null||avg.net_down_mbps!=null)?'平均 ↑ '+fmtNum(avg.net_up_mbps)+' ↓ '+fmtNum(avg.net_down_mbps)+' Mbps':'')+'</div></div>'+
+  '<p class="muted">平均 = 最近 1 小时签到采样滚动平均'+(avg&&avg.samples?'（'+avg.samples+' 个样本）':'（样本积累中）')+'；当前值截至上次签到/同步，没上报过的显示待同步，不编造数字。</p></section>'+
 
   '<section class="card" style="margin-top:14px"><h2>流量</h2>'+(m.traffic_enabled?'':'<p class="muted">流量任务开关已关闭：不会跑流量任务，打开下方「流量任务」开关后下次签到生效。</p>')+
    '<div class="row"><span>今日出站 / 入站</span><span>'+fmtTraffic(m.today_up_gb)+' / '+fmtTraffic(m.today_down_gb)+'</span></div>'+
@@ -848,7 +865,7 @@ $('#manual-count-save').onclick=async()=>{
 // 弹出层打开/排序拖动/横滑时不触发。松开后查 /api/machines 版本号，
 // 有新版整页加载新版（不用退出重进），无新版只刷新数据。
 // 桌面手动刷新走同一逻辑；版本变化时顶部胶囊提示约 2.5 秒。
-const PANEL_VERSION='v1.0.30';
+const PANEL_VERSION='v1.0.31';
 var ptrEl=document.getElementById('ptr'),ptrTxt=document.getElementById('ptrTxt');
 
 // 左边缘右滑返回（照 vps-panel-cf）：详情/设置页 1:1 跟手、首页视差

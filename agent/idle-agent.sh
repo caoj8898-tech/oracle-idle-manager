@@ -10,7 +10,7 @@
 # 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
 set -u
 
-VERSION="v1.0.30"
+VERSION="v1.0.31"
 INSTALL_DIR="${IDLE_AGENT_DIR:-/opt/idle-agent}"
 SITE_DIR="$INSTALL_DIR/site"
 CONF="$INSTALL_DIR/agent.conf"
@@ -22,7 +22,8 @@ SYNC_STATE="$INSTALL_DIR/sync-state"   # 北京时间日期 + 今天已同步次
 COUNTRY_FILE="$INSTALL_DIR/detected-country" # 旧版国家缓存（兼容读取）
 IP_STATE_FILE="$INSTALL_DIR/public-ip-state" # 上次公网 IP + 识别国家 + 检查时间
 NET_STATE_FILE="$INSTALL_DIR/net-counters.state" # 网卡流量差分基线/今日/本月累计（字节）
-RT_STATE_FILE="$INSTALL_DIR/real-traffic.state" # 真实流量优先：上次采样基线/最近真实流量时间/暂停状态
+RT_STATE_FILE="$INSTALL_DIR/real-traffic.state"
+METRIC_NET_STATE="$INSTALL_DIR/metric-net.state" # 网速采样基线 rx tx epoch 上次上行 上次下行 # 真实流量优先：上次采样基线/最近真实流量时间/暂停状态
 OWN_TASK_FLAG="$INSTALL_DIR/own-task.running" # 自有开发/流量任务运行标记（其流量不算真实流量）
 PROC_NET_DEV="${IDLE_PROC_NET_DEV:-/proc/net/dev}"
 SYSTEMD_DIR="${IDLE_SYSTEMD_DIR:-/etc/systemd/system}"
@@ -305,6 +306,40 @@ detect_disk_gb() { # 输出 "已用 整盘总量"（GB）：已用取根分区�
 }
 detect_load_avg() { awk '{print $1}' /proc/loadavg 2>/dev/null; }
 detect_uptime_days() { awk '{printf "%.1f", $1/86400}' /proc/uptime 2>/dev/null; }
+net_rate_mbps() { # 输出 "上行Mbps 下行Mbps"：两次签到间网卡差分；间隔太短沿用上次
+  mkdir -p "$INSTALL_DIR"
+  local rx tx now lrx ltx lts lup ldown up down
+  read -r rx tx <<EOF
+$(net_counters)
+EOF
+  rx="${rx:-0}"; tx="${tx:-0}"; now="$(now_epoch)"
+  lrx=0; ltx=0; lts=0; lup=0; ldown=0
+  [ -f "$METRIC_NET_STATE" ] && read -r lrx ltx lts lup ldown < "$METRIC_NET_STATE" || true
+  up="${lup:-0}"; down="${ldown:-0}"
+  if [ "${lts:-0}" -gt 0 ] 2>/dev/null && [ $((now-lts)) -ge 20 ] 2>/dev/null; then
+    local dt=$((now-lts)) drx dtx
+    if [ "$rx" -ge "$lrx" ] 2>/dev/null; then drx=$((rx-lrx)); else drx=$rx; fi
+    if [ "$tx" -ge "$ltx" ] 2>/dev/null; then dtx=$((tx-ltx)); else dtx=$tx; fi
+    up="$(awk -v b="$dtx" -v dt="$dt" 'BEGIN{printf "%.3f", b*8/dt/1000000}')"
+    down="$(awk -v b="$drx" -v dt="$dt" 'BEGIN{printf "%.3f", b*8/dt/1000000}')"
+    printf '%s %s %s %s %s\n' "$rx" "$tx" "$now" "$up" "$down" > "$METRIC_NET_STATE"
+  elif [ "${lts:-0}" -eq 0 ] 2>/dev/null; then
+    printf '%s %s %s 0 0\n' "$rx" "$tx" "$now" > "$METRIC_NET_STATE"
+  fi
+  echo "$up $down"
+}
+metrics_json() { # 运行情况采样（签到/同步共用）：当前值，面板算最近1小时平均
+  local cpu_pct mem_used disk_used disk_total load_avg uptime_days net_up net_down
+  cpu_pct="$(detect_cpu_percent)"; mem_used="$(detect_mem_used_mb)"
+  read -r disk_used disk_total <<EOF
+$(detect_disk_gb)
+EOF
+  load_avg="$(detect_load_avg)"; uptime_days="$(detect_uptime_days)"
+  read -r net_up net_down <<EOF
+$(net_rate_mbps)
+EOF
+  echo "\"cpu_percent\":${cpu_pct:-null},\"mem_used_mb\":${mem_used:-null},\"disk_used_gb\":${disk_used:-null},\"disk_total_gb\":${disk_total:-null},\"load_avg\":${load_avg:-null},\"uptime_days\":${uptime_days:-null},\"net_up_mbps\":${net_up:-0},\"net_down_mbps\":${net_down:-0}"
+}
 
 # ---------- 同步（唯一的网络出口）----------
 syncs_today() {
@@ -396,6 +431,10 @@ EOF
 $(detect_disk_gb)
 EOF
   load_avg="$(detect_load_avg)"; uptime_days="$(detect_uptime_days)"
+  local net_up net_down
+  read -r net_up net_down <<EOF
+$(net_rate_mbps)
+EOF
   load_cache
   local recheck_done=0
   PUBLIC_IP=""; IP_CHANGED=0; COUNTRY_CHECK_OK=0
@@ -403,7 +442,7 @@ EOF
   if [ "$event" = "install" ] || [ "$want_recheck" = "recheck" ] || [ "$RECHECK_COUNTRY" = "1" ]; then check_public_ip_country; recheck_done=1; fi
   real_traffic_sample
   results="$(queued_results_json)"
-  body="{\"event\":\"$event\",\"agent_version\":\"$VERSION\",\"arch\":\"$arch\",\"cpu_cores\":$cpu,\"ram_mb\":$ram,\"os_pretty\":\"$os_pretty\",\"kernel\":\"$kernel\",\"detected_country\":\"$DETECTED_COUNTRY\",\"public_ip\":\"$PUBLIC_IP\",\"ip_changed\":$([ "$IP_CHANGED" = 1 ] && echo true || echo false),\"country_check_ok\":$([ "$COUNTRY_CHECK_OK" = 1 ] && echo true || echo false),\"country_recheck_done\":$([ "$recheck_done" = 1 ] && echo true || echo false),\"today_up_gb\":$up,\"today_down_gb\":$down,\"month_out_gb\":$month,\"cpu_percent\":${cpu_pct:-null},\"mem_used_mb\":${mem_used:-null},\"disk_used_gb\":${disk_used:-null},\"disk_total_gb\":${disk_total:-null},\"load_avg\":${load_avg:-null},\"uptime_days\":${uptime_days:-null},\"utc_month\":\"$(utc_month_key)\",\"site_version\":$(site_version_local),\"timer_enabled\":$(timer_enabled),\"timer_next_run\":\"$(json_escape "$(timer_field NextElapseUSecRealtime)")\",\"timer_last_run\":\"$(json_escape "$(timer_field LastTriggerUSec)")\",\"last_task_result\":\"$(json_escape "$(cat "$LAST_TASK_FILE" 2>/dev/null)")\",$(rt_report_json),\"task_results\":[$results]}"
+  body="{\"event\":\"$event\",\"agent_version\":\"$VERSION\",\"arch\":\"$arch\",\"cpu_cores\":$cpu,\"ram_mb\":$ram,\"os_pretty\":\"$os_pretty\",\"kernel\":\"$kernel\",\"detected_country\":\"$DETECTED_COUNTRY\",\"public_ip\":\"$PUBLIC_IP\",\"ip_changed\":$([ "$IP_CHANGED" = 1 ] && echo true || echo false),\"country_check_ok\":$([ "$COUNTRY_CHECK_OK" = 1 ] && echo true || echo false),\"country_recheck_done\":$([ "$recheck_done" = 1 ] && echo true || echo false),\"today_up_gb\":$up,\"today_down_gb\":$down,\"month_out_gb\":$month,\"cpu_percent\":${cpu_pct:-null},\"mem_used_mb\":${mem_used:-null},\"disk_used_gb\":${disk_used:-null},\"disk_total_gb\":${disk_total:-null},\"load_avg\":${load_avg:-null},\"uptime_days\":${uptime_days:-null},\"net_up_mbps\":${net_up:-0},\"net_down_mbps\":${net_down:-0},\"utc_month\":\"$(utc_month_key)\",\"site_version\":$(site_version_local),\"timer_enabled\":$(timer_enabled),\"timer_next_run\":\"$(json_escape "$(timer_field NextElapseUSecRealtime)")\",\"timer_last_run\":\"$(json_escape "$(timer_field LastTriggerUSec)")\",\"last_task_result\":\"$(json_escape "$(cat "$LAST_TASK_FILE" 2>/dev/null)")\",$(rt_report_json),\"task_results\":[$results]}"
   resp="$(curl -fsS -X POST -H "Authorization: Bearer $AGENT_TOKEN" \
     -H 'content-type: application/json' -d "$body" "$PANEL_URL/api/agent/sync")" || {
     echo "同步失败，结果保留在本地队列，本地任务不受影响。"
@@ -449,7 +488,7 @@ checkin_once() {
     round=$((round + 1))
     real_traffic_sample
     results="$(queued_results_json)"
-    body="{\"agent_version\":\"$VERSION\",\"site_version\":$(site_version_local),$(rt_report_json),\"task_results\":[$results]}"
+    body="{\"agent_version\":\"$VERSION\",\"site_version\":$(site_version_local),$(metrics_json),$(rt_report_json),\"task_results\":[$results]}"
     resp="$(curl -fsS --max-time 20 -X POST -H "Authorization: Bearer $AGENT_TOKEN" \
       -H 'content-type: application/json' -d "$body" "$PANEL_URL/api/agent/checkin")" || return 0
     : > "$QUEUE" 2>/dev/null || true

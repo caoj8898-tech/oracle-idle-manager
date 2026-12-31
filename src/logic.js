@@ -454,7 +454,7 @@ export function beijingDayKey(date = new Date()) {
 // 刷新 读(台数+12)/写1，打开/杂项 读4/写1。
 export const ESTIMATE_ASSUMPTIONS = {
   panelOpensPerDay: 6, panelOpenMinutes: 30, miscRequests: 30,
-  checkin: { reads: 12, writes: 1 },
+  checkin: { reads: 12, writes: 2 },
   sync: { reads: 8, writes: 3 }, refreshBaseReads: 12, refreshWrites: 1,
   misc: { reads: 4, writes: 1 },
 };
@@ -544,7 +544,7 @@ export function applyCalibration(prevTier, result, now = new Date()) {
 
 // 单次接口的自计量成本估算（请求恒为 1，读/写按路径估）。
 export function endpointCost(path) {
-  if (path === '/api/agent/checkin') return { reads: 12, writes: 1 };
+  if (path === '/api/agent/checkin') return { reads: 12, writes: 2 };
   if (path === '/api/agent/sync') return { reads: 8, writes: 3 };
   if (path === '/api/machines') return { reads: 42, writes: 1 };
   return { reads: 4, writes: 1 };
