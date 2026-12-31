@@ -337,6 +337,28 @@ for (const r of Array.isArray(results) ? results.slice(0, 20) : []) {
 }
 }
 
+async function healQueuedDeploy(env, m, url, monitorOn) {
+  if (!monitorOn || !m.site_enabled) return;
+  if (!String(m.site_status || '').includes('布置排队中')) return;
+  const existing = await env.DB.prepare(
+    "SELECT id FROM tasks WHERE machine_id=? AND type='site_deploy' AND status IN ('pending','dispatched') LIMIT 1").bind(m.id).first();
+  if (existing) return;
+  let tunnel = null, note = '';
+  const tc = await tunnelConfig(env, url.hostname);
+  const port = Number(m.site_port) > 60000 ? Number(m.site_port) : tunnelPortFor(m.id);
+  if (tc.token && tc.domain) {
+    try { tunnel = await provisionTunnel({ ...tc, machine: m, port });
+      await env.DB.prepare('UPDATE machines SET tunnel_id=?, tunnel_hostname=?, tunnel_dns_id=?, site_port=? WHERE id=?')
+        .bind(tunnel.tunnelId, tunnel.hostname, tunnel.dnsId, port, m.id).run();
+    } catch (e) { note = '隧道建立失败（' + String(e.message || e).slice(0, 80) + '），已走端口模式'; }
+  }
+  await env.DB.prepare('INSERT INTO tasks(id, machine_id, type, payload, created_at, updated_at) VALUES(?,?,?,?,?,?)')
+    .bind(uid(), m.id, 'site_deploy', JSON.stringify({
+      template: m.site_template || '极简博客', title: m.site_title || 'My Site', language: 'en-US',
+      site_port: port, site_version: 2, site_seed: [...m.id].reduce((a,c)=>a+c.charCodeAt(0),0),
+      tunnel_token: tunnel?.tunnelToken || '', tunnel_hostname: tunnel?.hostname || '',
+      tunnel_note: note, auto_redeploy: true }), nowIso(), nowIso()).run();
+}
 async function dispatchCommands(env, m, monitorOn) {
   if (!monitorOn) return [];
   const { results } = await env.DB.prepare(
@@ -412,6 +434,7 @@ export default {
       const b = await req.json().catch(() => ({}));
       await processTaskResults(env, m, req, url, b.task_results);
       const quota = await quotaState(env);
+      await healQueuedDeploy(env, m, url, quota.monitor_on);
       const commands = await dispatchCommands(env, m, quota.monitor_on);
       const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
       const reportedVer = sanitizeOsText(b.agent_version, 20);
@@ -431,7 +454,7 @@ export default {
             numOrNull(b.site_version), m.id).run();
       }
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.24',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.25',
         config: {
           site_enabled: !!fresh.site_enabled, dev_enabled: !!fresh.dev_enabled,
           traffic_enabled: !!fresh.traffic_enabled, monitor_enabled: !!fresh.monitor_enabled,
@@ -555,7 +578,7 @@ export default {
         const reportedVer = sanitizeOsText(b.agent_version, 20) || cur.agent_version || '';
         if (quota.monitor_on && cur.site_enabled
           && String(cur.site_status || '').includes('未启动服务')
-          && reportedVer !== 'v1.0.24') {
+          && reportedVer !== 'v1.0.25') {
           const existing = await env.DB.prepare(
             "SELECT id FROM tasks WHERE machine_id=? AND type='site_deploy' AND status IN ('pending','dispatched') LIMIT 1"
           ).bind(m.id).first();
@@ -642,7 +665,7 @@ export default {
       const commands = await dispatchCommands(env, m, quota.monitor_on);
       const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.24',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.25',
         config: {
           timezone: normalizeTimezone(fresh.timezone),
           timer_calendar: timerCalendarLines(fresh.timezone),
@@ -704,7 +727,7 @@ export default {
       const regions = groupMachinesByRegion(views, regionOrder)
         .map((g) => ({ key: g.key, provider: g.provider, name: g.name, name_en: g.name_en, code: g.code, country: g.country,
           machine_ids: g.machines.map((x) => x.id) }));
-      return json({ version: 'v1.0.24', app_name: await appName(env), machines: views, regions,
+      return json({ version: 'v1.0.25', app_name: await appName(env), machines: views, regions,
         region_order: regionOrder, quota: await quotaState(env),
         tunnel_auto: await (async () => { const tc = await tunnelConfig(env, url.hostname);
           const s = await allSettings(env);

@@ -10,7 +10,7 @@
 # 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
 set -u
 
-VERSION="v1.0.24"
+VERSION="v1.0.25"
 INSTALL_DIR="${IDLE_AGENT_DIR:-/opt/idle-agent}"
 SITE_DIR="$INSTALL_DIR/site"
 CONF="$INSTALL_DIR/agent.conf"
@@ -250,7 +250,7 @@ ensure_timer() {
      || [ ! -f "$SYSTEMD_DIR/idle-agent.timer" ] \
      || [ "$(systemctl is-enabled idle-agent-checkin.timer 2>/dev/null)" != "enabled" ] \
      || [ ! -f "$SYSTEMD_DIR/idle-agent-checkin.timer" ] \
-     || ! grep -q "OnUnitActiveSec=${CHECKIN_MINUTES:-5}min" "$SYSTEMD_DIR/idle-agent-checkin.timer" 2>/dev/null; then
+     || ! grep -q "OnUnitInactiveSec=${CHECKIN_MINUTES:-5}min" "$SYSTEMD_DIR/idle-agent-checkin.timer" 2>/dev/null; then
     install_units >/dev/null 2>&1 || true
   fi
   systemctl enable --now idle-agent.timer idle-agent-checkin.timer >/dev/null 2>&1 || true
@@ -914,7 +914,8 @@ EOF
 Description=Check in with panel every ${mins} minutes for queued commands
 [Timer]
 OnBootSec=2min
-OnUnitActiveSec=${mins}min
+OnActiveSec=30s
+OnUnitInactiveSec=${mins}min
 RandomizedDelaySec=30
 AccuracySec=30s
 Persistent=true
