@@ -98,6 +98,10 @@ async function quotaState(env) {
     defer_nonurgent: plan.deferNonUrgent,
     syncs_per_machine_per_day: plan.syncsPerMachinePerDay,
     max_syncs_per_machine_per_day: plan.maxSyncsPerMachinePerDay,
+    checkin_minutes: plan.checkinMinutes,
+    desired_checkin_minutes: plan.desiredCheckinMinutes,
+    checkins_per_machine_per_day: plan.checkinsPerMachinePerDay,
+    checkin_auto_adjusted: plan.checkinAutoAdjusted,
     panel_refresh_sec: plan.panelRefreshSec,
     breakdown: plan.breakdown,
     estimate: plan.estimate, budget: plan.budget, caps: plan.caps, account_budget: plan.account_budget,
@@ -169,7 +173,8 @@ function machineView(m) {
   const profile = speedProfile(m.account_type, m.arch || 'AMD');
   const alive = aliveInfo({
     createdAt: m.created_at, firstSeenAt: m.first_seen_at,
-    aliveBaseDate: m.alive_base_date, lastSyncAt: m.last_sync_at,
+    aliveBaseDate: m.alive_base_date,
+    lastSyncAt: [m.last_sync_at, m.last_checkin_at].filter(Boolean).sort().pop() || null,
   });
   return {
     ...m, agent_token_hash: undefined, last_public_ip_hash: undefined,
@@ -205,6 +210,8 @@ function machineView(m) {
     site_version: Number(m.site_version) || 0,
     timer_enabled: m.timer_enabled ?? null, timer_next_run: m.timer_next_run || '',
     timer_last_run: m.timer_last_run || '', last_task_result: m.last_task_result || '',
+    last_checkin_at: m.last_checkin_at || '',
+    checkin_interval_minutes: m.checkin_interval_minutes ?? null,
     next_task_beijing: nextTaskRun().beijing,
     cpu_percent: m.cpu_percent ?? null, mem_used_mb: m.mem_used_mb ?? null,
     disk_used_gb: m.disk_used_gb ?? null, disk_total_gb: m.disk_total_gb ?? null,
@@ -266,17 +273,18 @@ async function tunnelConfig(env, hostname = '') {
     domainSource: settings.cf_tunnel_domain ? 'manual' : (hostname || env.PANEL_DOMAIN ? 'auto' : ''),
   };
 }
-// 机器长期未同步（默认 10 天，设置可改 1~90 天）：打开面板时顺手清理它
-// 的隧道和 DNS，防甲骨文回收机器后隧道/域名堆积。无定时请求，
-// 只在打开面板这一刻查；机器记录保留，回来同步自动重建。
+// 机器长期没签到/同步（默认 10 天，设置可改 1~90 天）：打开面板时顺手
+// 清理它的隧道和 DNS，防甲骨文回收机器后堆积。只在打开面板这一刻查；
+// 机器记录保留，回来签到/同步自动重建。
 async function cleanupStaleTunnels(env, hostname) {
   const settings = await allSettings(env);
   const days = Math.min(90, Math.max(1, Number(settings.tunnel_stale_days) || 10));
   const { results } = await env.DB.prepare(
     "SELECT * FROM machines WHERE tunnel_id IS NOT NULL AND tunnel_id<>''").all();
   const stale = results.filter((m) => {
-    if (!m.last_sync_at) return false;
-    const t = Date.parse(String(m.last_sync_at).replace(' ', 'T') + '+08:00');
+    const seen = [m.last_sync_at, m.last_checkin_at].filter(Boolean).sort().pop();
+    if (!seen) return false;
+    const t = Date.parse(String(seen).replace(' ', 'T') + '+08:00');
     return Number.isFinite(t) && Date.now() - t > days * 86400e3;
   });
   if (!stale.length) return;
@@ -288,6 +296,59 @@ async function cleanupStaleTunnels(env, hostname) {
       .bind(m.id).run();
   }
 }
+// 任务结果落库（完整同步和轻量签到共用）：布置结果更新网站状态/入口，
+// 隧道失败时入口回退公网 IP:端口，不给打不开的 https 地址。
+async function processTaskResults(env, m, req, url, results) {
+// 送上来的任务结果逐条落库（本地队列合并后可能有多条）。
+for (const r of Array.isArray(results) ? results.slice(0, 20) : []) {
+  if (!r) continue;
+  if (!r.id) { // 本地定时任务结果（无面板任务 id）：落一条记录供详情显示
+    const lt = ['site_check','dev_build','traffic_job'].includes(r.type) ? r.type : null;
+    if (lt) await env.DB.prepare('INSERT INTO tasks(id, machine_id, type, status, result, created_at, updated_at) VALUES(?,?,?,?,?,?,?)')
+      .bind(uid(), m.id, lt, r.ok ? 'done' : 'failed', String(r.result || '').slice(0, 500), nowIso(), nowIso()).run();
+    continue;
+  }
+  const task = await env.DB.prepare('SELECT type FROM tasks WHERE id=? AND machine_id=?')
+    .bind(String(r.id), m.id).first();
+  if (!task) continue;
+  await env.DB.prepare('UPDATE tasks SET status=?, result=?, updated_at=? WHERE id=? AND machine_id=?')
+    .bind(r.ok ? 'done' : 'failed', String(r.result || '').slice(0, 500), nowIso(), String(r.id), m.id).run();
+  if (task.type === 'site_deploy') {
+    const reported = sanitizeOsText(r.site_status, 120);
+    const status = reported || (r.ok ? '已布置'
+      : '布置失败：' + (sanitizeOsText(r.result, 80) || '小管家未说明原因'));
+    const portNum = Number(r.site_port);
+    const sitePort = Number.isInteger(portNum) && portNum > 0 && portNum < 65536 ? portNum : null;
+    let siteUrl = validSiteUrl(r.site_url);
+    if (r.ok && m.tunnel_id && validSiteHost(m.tunnel_hostname) && !status.includes('隧道失败')) siteUrl = 'https://' + String(m.tunnel_hostname).trim().toLowerCase() + '/';
+    const domain = String(m.site_domain || '').trim().replace(/^https?:\/\//, '').replace(/\/$/, '');
+    if (validSiteHost(domain)) siteUrl = 'https://' + domain.toLowerCase() + '/';
+    if (!siteUrl && !validSiteUrl(m.site_url) && sitePort) { const ip = cleanIp(req.headers.get('cf-connecting-ip'));
+      if (ip) siteUrl = 'http://' + ip + (sitePort === 80 ? '/' : ':' + sitePort + '/'); }
+    await env.DB.prepare('UPDATE machines SET site_status=?, site_url=COALESCE(NULLIF(?,\'\'),site_url), site_port=COALESCE(?,site_port), site_version=COALESCE(?,site_version) WHERE id=?')
+      .bind(status, r.ok ? siteUrl : '', r.ok ? sitePort : null, r.ok && Number(r.site_version) ? Number(r.site_version) : null, m.id).run();
+    m.site_status = status;
+    // 小管家实际端口和隧道转发目标不一致时，面板顺手改隧道配置。
+    if (r.ok && m.tunnel_id && sitePort && sitePort !== Number(m.site_port)) {
+      const tc = await tunnelConfig(env, url.hostname);
+      if (tc.token && tc.domain) await updateTunnelPort({ ...tc, machine: m, port: sitePort }).catch(() => {});
+    }
+  }
+}
+}
+
+async function dispatchCommands(env, m, monitorOn) {
+  if (!monitorOn) return [];
+  const { results } = await env.DB.prepare(
+    "SELECT * FROM tasks WHERE machine_id=? AND status IN ('pending','dispatched') ORDER BY created_at LIMIT 5"
+  ).bind(m.id).all();
+  for (const t of results) {
+    await env.DB.prepare("UPDATE tasks SET status='dispatched', updated_at=? WHERE id=?")
+      .bind(nowIso(), t.id).run();
+  }
+  return results;
+}
+
 async function appName(env) {
   return (await allSettings(env)).app_name;
 }
@@ -341,8 +402,50 @@ export default {
       });
     }
 
-    // ---- 小管家同步接口（事件驱动，没有心跳/定时请求）----
-    // 只在三种时候被调用：安装注册一次、本地任务结束/失败后、手动同步。
+    // ---- 小管家轻量签到（全自动，不用手动同步）----
+    // systemd 定时器按密度间隔调用（精细 2 分钟/均衡 5 分钟/省额度
+    // 15 分钟，台数多自动放大）。只做三件事：回送排队命令结果、
+    // 取排队命令、取最新配置。布置/改开关排队后几分钟内自动执行。
+    if (path === '/api/agent/checkin' && req.method === 'POST') {
+      const m = await agentMachine(env, req);
+      if (!m) return json({ error: 'bad agent token' }, 401);
+      const b = await req.json().catch(() => ({}));
+      await processTaskResults(env, m, req, url, b.task_results);
+      const quota = await quotaState(env);
+      const commands = await dispatchCommands(env, m, quota.monitor_on);
+      const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
+      const reportedVer = sanitizeOsText(b.agent_version, 20);
+      // 机器行只在有变化时写，签到写成本压到最低（额度预算按写 1 估）：
+      // 有命令/待下发/版本变化，或上次签到记录超过 30 分钟才更新。
+      const lastCheckinMs = fresh.last_checkin_at
+        ? Date.parse(String(fresh.last_checkin_at).replace(' ', 'T') + '+08:00') : 0;
+      const staleRecord = !Number.isFinite(lastCheckinMs) || Date.now() - lastCheckinMs > 30 * 60e3;
+      if (commands.length || fresh.config_pending || staleRecord
+        || (reportedVer && reportedVer !== fresh.agent_version)
+        || Number(fresh.checkin_interval_minutes) !== quota.checkin_minutes) {
+        await env.DB.prepare(`UPDATE machines SET last_checkin_at=?,
+          checkin_interval_minutes=?, agent_version=COALESCE(NULLIF(?,''),agent_version),
+          site_version=COALESCE(?,site_version),
+          config_pending=0, pending_since=NULL WHERE id=?`)
+          .bind(beijingString(), quota.checkin_minutes, reportedVer,
+            numOrNull(b.site_version), m.id).run();
+      }
+      return json({
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.24',
+        config: {
+          site_enabled: !!fresh.site_enabled, dev_enabled: !!fresh.dev_enabled,
+          traffic_enabled: !!fresh.traffic_enabled, monitor_enabled: !!fresh.monitor_enabled,
+          density: quota.effective_density || quota.density, sync_detail: quota.sync_detail,
+          defer_nonurgent: quota.defer_nonurgent, pace_tier: quota.pace_tier,
+          max_syncs_per_day: quota.max_syncs_per_machine_per_day,
+          checkin_minutes: quota.checkin_minutes,
+          recheck_country: !!fresh.country_recheck_pending,
+        },
+      });
+    }
+
+    // ---- 小管家完整同步接口 ----
+    // 安装注册、本地任务结束/失败后、手动同步时调用，送流量/运行快照。
     // 一次同步双向完成：小管家送上任务结果+流量计数，面板回送最新配置
     // 和排队的命令（布置网站/分配项目），待下发标记随之清除。
     if (path === '/api/agent/sync' && req.method === 'POST') {
@@ -350,49 +453,12 @@ export default {
       if (!m) return json({ error: 'bad agent token' }, 401);
       const day = beijingDayKey();
       const syncsToday = m.syncs_day === day ? m.syncs_today : 0;
-      if (!syncAllowed(syncsToday)) {
-        // 超上限：结果留在小管家本地队列合并，明天或下一次同步一起带上。
-        return json({ error: 'sync daily cap', max_syncs_per_day: 12 }, 429);
-      }
+      // 不再设每台每日同步上限：旧上限挡手动同步和命令结果补报。
+      // 额度由签到间隔（按台数自动放大）+ 全局硬上限控制。
       const b = await req.json().catch(() => ({}));
       const arch = String(b.arch || '').toUpperCase().includes('ARM') || b.arch === 'aarch64' ? 'ARM'
         : (b.arch ? 'AMD' : m.arch);
-      // 送上来的任务结果逐条落库（本地队列合并后可能有多条）。
-      for (const r of Array.isArray(b.task_results) ? b.task_results.slice(0, 20) : []) {
-        if (!r) continue;
-        if (!r.id) { // 本地定时任务结果（无面板任务 id）：落一条记录供详情显示
-          const lt = ['site_check','dev_build','traffic_job'].includes(r.type) ? r.type : null;
-          if (lt) await env.DB.prepare('INSERT INTO tasks(id, machine_id, type, status, result, created_at, updated_at) VALUES(?,?,?,?,?,?,?)')
-            .bind(uid(), m.id, lt, r.ok ? 'done' : 'failed', String(r.result || '').slice(0, 500), nowIso(), nowIso()).run();
-          continue;
-        }
-        const task = await env.DB.prepare('SELECT type FROM tasks WHERE id=? AND machine_id=?')
-          .bind(String(r.id), m.id).first();
-        if (!task) continue;
-        await env.DB.prepare('UPDATE tasks SET status=?, result=?, updated_at=? WHERE id=? AND machine_id=?')
-          .bind(r.ok ? 'done' : 'failed', String(r.result || '').slice(0, 500), nowIso(), String(r.id), m.id).run();
-        if (task.type === 'site_deploy') {
-          const reported = sanitizeOsText(r.site_status, 120);
-          const status = reported || (r.ok ? '已布置'
-            : '布置失败：' + (sanitizeOsText(r.result, 80) || '小管家未说明原因'));
-          const portNum = Number(r.site_port);
-          const sitePort = Number.isInteger(portNum) && portNum > 0 && portNum < 65536 ? portNum : null;
-          let siteUrl = validSiteUrl(r.site_url);
-          if (r.ok && m.tunnel_id && validSiteHost(m.tunnel_hostname)) siteUrl = 'https://' + String(m.tunnel_hostname).trim().toLowerCase() + '/';
-          const domain = String(m.site_domain || '').trim().replace(/^https?:\/\//, '').replace(/\/$/, '');
-          if (validSiteHost(domain)) siteUrl = 'https://' + domain.toLowerCase() + '/';
-          if (!siteUrl && !validSiteUrl(m.site_url) && sitePort) { const ip = cleanIp(req.headers.get('cf-connecting-ip'));
-            if (ip) siteUrl = 'http://' + ip + (sitePort === 80 ? '/' : ':' + sitePort + '/'); }
-          await env.DB.prepare('UPDATE machines SET site_status=?, site_url=COALESCE(NULLIF(?,\'\'),site_url), site_port=COALESCE(?,site_port), site_version=COALESCE(?,site_version) WHERE id=?')
-            .bind(status, r.ok ? siteUrl : '', r.ok ? sitePort : null, r.ok && Number(r.site_version) ? Number(r.site_version) : null, m.id).run();
-          m.site_status = status;
-          // 小管家实际端口和隧道转发目标不一致时，面板顺手改隧道配置。
-          if (r.ok && m.tunnel_id && sitePort && sitePort !== Number(m.site_port)) {
-            const tc = await tunnelConfig(env, url.hostname);
-            if (tc.token && tc.domain) await updateTunnelPort({ ...tc, machine: m, port: sitePort }).catch(() => {});
-          }
-        }
-      }
+      await processTaskResults(env, m, req, url, b.task_results);
       const osPretty = sanitizeOsText(b.os_pretty);
       // 公网 IP 国家：只在安装时识别一次；换 IP 后由 Alex 点面板
       // 按钮「我换了IP，更新IP记录」排队，下次同步回送
@@ -489,7 +555,7 @@ export default {
         const reportedVer = sanitizeOsText(b.agent_version, 20) || cur.agent_version || '';
         if (quota.monitor_on && cur.site_enabled
           && String(cur.site_status || '').includes('未启动服务')
-          && reportedVer !== 'v1.0.23') {
+          && reportedVer !== 'v1.0.24') {
           const existing = await env.DB.prepare(
             "SELECT id FROM tasks WHERE machine_id=? AND type='site_deploy' AND status IN ('pending','dispatched') LIMIT 1"
           ).bind(m.id).first();
@@ -506,7 +572,7 @@ export default {
                   language: resolveLanguage({ languageCode: cur.language_code, countryMatch: match }).language,
                   style_label: match.style_label, country: match.effective_country, auto_redeploy: true }),
                 nowIso(), nowIso()).run();
-            await env.DB.prepare("UPDATE machines SET site_status='布置排队中（等待小管家同步）', config_pending=1, pending_since=? WHERE id=?")
+            await env.DB.prepare("UPDATE machines SET site_status='布置排队中（等待小管家签到，几分钟内自动执行）', config_pending=1, pending_since=? WHERE id=?")
               .bind(beijingString(), m.id).run();
           }
         }
@@ -569,24 +635,14 @@ export default {
                 language: 'en-US', site_port: port2,
                 tunnel_token: tunnel2?.tunnelToken || '', tunnel_hostname: tunnel2?.hostname || '',
                 tunnel_note: note2, auto_redeploy: true }), nowIso(), nowIso()).run();
-            await env.DB.prepare("UPDATE machines SET site_status='布置排队中（等待小管家同步）' WHERE id=?").bind(m.id).run();
+            await env.DB.prepare("UPDATE machines SET site_status='布置排队中（等待小管家签到，几分钟内自动执行）' WHERE id=?").bind(m.id).run();
           }
         }
       }
-      let commands = [];
-      if (quota.monitor_on) {
-        const { results } = await env.DB.prepare(
-          "SELECT * FROM tasks WHERE machine_id=? AND status IN ('pending','dispatched') ORDER BY created_at LIMIT 5"
-        ).bind(m.id).all();
-        commands = results;
-        for (const t of commands) {
-          await env.DB.prepare("UPDATE tasks SET status='dispatched', updated_at=? WHERE id=?")
-            .bind(nowIso(), t.id).run();
-        }
-      }
+      const commands = await dispatchCommands(env, m, quota.monitor_on);
       const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.23',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.24',
         config: {
           timezone: normalizeTimezone(fresh.timezone),
           timer_calendar: timerCalendarLines(fresh.timezone),
@@ -596,6 +652,7 @@ export default {
           density: quota.effective_density || quota.density, sync_detail: quota.sync_detail,
           defer_nonurgent: quota.defer_nonurgent, pace_tier: quota.pace_tier,
           max_syncs_per_day: quota.max_syncs_per_machine_per_day,
+          checkin_minutes: quota.checkin_minutes,
           recheck_country: !!fresh.country_recheck_pending,
           language: resolveLanguage({ languageCode: fresh.language_code,
             countryMatch: resolveCountry({ countryMode: fresh.country_mode,
@@ -647,7 +704,7 @@ export default {
       const regions = groupMachinesByRegion(views, regionOrder)
         .map((g) => ({ key: g.key, provider: g.provider, name: g.name, name_en: g.name_en, code: g.code, country: g.country,
           machine_ids: g.machines.map((x) => x.id) }));
-      return json({ version: 'v1.0.23', app_name: await appName(env), machines: views, regions,
+      return json({ version: 'v1.0.24', app_name: await appName(env), machines: views, regions,
         region_order: regionOrder, quota: await quotaState(env),
         tunnel_auto: await (async () => { const tc = await tunnelConfig(env, url.hostname);
           const s = await allSettings(env);
@@ -886,7 +943,7 @@ export default {
             tunnel_token: tunnel?.tunnelToken || '', tunnel_hostname: tunnel?.hostname || '',
             tunnel_note: tunnelNote }),
           nowIso(), nowIso()).run();
-      await env.DB.prepare("UPDATE machines SET site_template=?, site_title=?, site_domain=?, site_status='布置排队中（等待小管家同步）', config_pending=1, pending_since=? WHERE id=?")
+      await env.DB.prepare("UPDATE machines SET site_template=?, site_title=?, site_domain=?, site_status='布置排队中（等待小管家签到，几分钟内自动执行）', config_pending=1, pending_since=? WHERE id=?")
         .bind(template, String(b.title || 'My Site'), String(b.domain || ''), beijingString(), deploy[1]).run();
       return json({ ok: true, task_id: id, tunnel_hostname: tunnel?.hostname || '', tunnel_note: tunnelNote });
     }

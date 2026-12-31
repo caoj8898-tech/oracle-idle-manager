@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Oracle实例闲置管家 — 实例小管家（骨架）
-# 事件驱动、本地静默运行：本地定时器按计划跑任务，平时不联系面板，
-# 没有心跳、没有定时请求。只在三种时候同步一次：
-#   1) 安装注册时；2) 本地任务结束/失败后；3) 手动运行 sync。
-# 一次同步双向完成：送上任务结果和流量计数，取回最新配置和排队命令。
-# 同步失败或超过每日上限（每台每天最多 12 次）时，结果留在本地队列
-# 合并攒着，下一次同步一起带上。
+# Oracle实例闲置管家 — 实例小管家
+# 全自动运行，不用手动同步：
+#   1) 轻量签到定时器按面板下发间隔（精细 2 分钟/均衡 5 分钟/
+#      省额度 15 分钟，台数多自动放大）联系面板，取排队命令和
+#      最新配置并立即执行、回送结果；
+#   2) 本地任务定时器按 UTC 白天计划跑任务，结束完整同步一次
+#      送流量计数和运行快照；3) 安装注册时同步一次。
+# 同步/签到失败时结果留在本地队列，下一次签到一起带上。
 # 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
 set -u
 
-VERSION="v1.0.23"
+VERSION="v1.0.24"
 INSTALL_DIR="${IDLE_AGENT_DIR:-/opt/idle-agent}"
 SITE_DIR="$INSTALL_DIR/site"
 CONF="$INSTALL_DIR/agent.conf"
@@ -25,7 +26,6 @@ PROC_NET_DEV="${IDLE_PROC_NET_DEV:-/proc/net/dev}"
 SYSTEMD_DIR="${IDLE_SYSTEMD_DIR:-/etc/systemd/system}"
 PANEL_URL=""
 AGENT_TOKEN=""
-MAX_SYNCS_PER_DAY=12
 
 # ---------- 配置 ----------
 load_conf() {
@@ -44,7 +44,7 @@ mask_token() {
   if [ -n "$AGENT_TOKEN" ]; then echo "********"; else echo "未配置"; fi
 }
 # 缓存配置默认值：网站/开发/流量默认开（面板开关可关，下次同步生效）。
-PAUSED=0; SITE_ENABLED=1; DEV_ENABLED=1; TRAFFIC_ENABLED=1; SYNC_DETAIL="summary"; RECHECK_COUNTRY=0
+PAUSED=0; SITE_ENABLED=1; DEV_ENABLED=1; TRAFFIC_ENABLED=1; SYNC_DETAIL="summary"; RECHECK_COUNTRY=0; CHECKIN_MINUTES=5
 load_cache() {
   if [ -f "$CACHE" ]; then
     # shellcheck disable=SC1090
@@ -245,11 +245,25 @@ timer_enabled() {
 ensure_timer() {
   [ "$(id -u)" = "0" ] || return 0
   command -v systemctl >/dev/null 2>&1 || return 0
+  load_cache
   if [ "$(systemctl is-enabled idle-agent.timer 2>/dev/null)" != "enabled" ] \
-     || [ ! -f "$SYSTEMD_DIR/idle-agent.timer" ]; then
+     || [ ! -f "$SYSTEMD_DIR/idle-agent.timer" ] \
+     || [ "$(systemctl is-enabled idle-agent-checkin.timer 2>/dev/null)" != "enabled" ] \
+     || [ ! -f "$SYSTEMD_DIR/idle-agent-checkin.timer" ] \
+     || ! grep -q "OnUnitActiveSec=${CHECKIN_MINUTES:-5}min" "$SYSTEMD_DIR/idle-agent-checkin.timer" 2>/dev/null; then
     install_units >/dev/null 2>&1 || true
   fi
-  systemctl enable --now idle-agent.timer >/dev/null 2>&1 || true
+  systemctl enable --now idle-agent.timer idle-agent-checkin.timer >/dev/null 2>&1 || true
+}
+# 防签到/同步/本地任务同时跑互相踩队列：抢不到锁就跳过这一轮，
+# 下一轮签到自然会处理。递归补报时已持锁，不重复抢。
+acquire_lock() {
+  [ -n "${IDLE_LOCK_HELD:-}" ] && return 0
+  command -v flock >/dev/null 2>&1 || return 0
+  mkdir -p "$INSTALL_DIR"
+  exec 9>"$INSTALL_DIR/agent.lock" || return 0
+  flock -n 9 || return 1
+  IDLE_LOCK_HELD=1; export IDLE_LOCK_HELD
 }
 site_version_local() {
   local v=""; [ -f "$SITE_DIR/.site-version" ] && v="$(tr -dc '0-9' < "$SITE_DIR/.site-version")"
@@ -264,13 +278,12 @@ site_version_local() {
 # 失败/超上限：结果留在队列，下一次同步合并带上，本地任务照常跑。
 sync_once() {
   local event="${1:-manual}" want_recheck="${2:-}"
+  acquire_lock || { echo "小管家正忙（签到/任务执行中），这次跳过，下一轮签到会自动处理。"; return 0; }
   ensure_timer
   load_conf
   [ -n "$PANEL_URL" ] && [ -n "$AGENT_TOKEN" ] || { echo "还没配置面板地址和令牌，先运行安装。"; return 1; }
-  if [ "$(syncs_today)" -ge "$MAX_SYNCS_PER_DAY" ]; then
-    echo "今天同步已达上限 ${MAX_SYNCS_PER_DAY} 次，结果先攒在本地队列，明天一起送。"
-    return 1
-  fi
+  # 不再设每日同步上限：手动同步和命令结果补报随时能送，
+  # 额度由签到间隔（按台数自动放大）+ 面板全局硬上限控制。
   local arch cpu ram up down month results body resp os_pretty kernel
   local cpu_pct mem_used disk_used disk_total load_avg uptime_days
   arch="$(detect_arch)"; cpu="$(detect_cpu)"; ram="$(detect_ram_mb)"
@@ -298,7 +311,7 @@ EOF
   record_sync
   : > "$QUEUE" 2>/dev/null || true
   apply_config "$resp"
-  echo "同步完成（$event，北京时间 $(beijing_now)，今天第 $(syncs_today) 次）。"
+  echo "同步完成（$event，北京时间 $(beijing_now)，今天第 $(syncs_today) 次完整同步；之后签到定时器自动取命令，不用手动同步）。"
   case "$resp" in
     *'"paused":true'*) echo "面板已暂停：本地不再开始新任务，恢复后在下一次同步时自动继续。" ;;
   esac
@@ -321,6 +334,38 @@ EOF
   fi
 }
 
+
+# 轻量签到：定时器按间隔调用，取排队命令/最新配置并立即执行，
+# 结果同轮回送。面板排队布置/改开关后几分钟内自动生效，
+# 不用手动同步，也不用等本地任务窗口。
+checkin_once() {
+  acquire_lock || return 0
+  ensure_timer
+  load_conf
+  [ -n "$PANEL_URL" ] && [ -n "$AGENT_TOKEN" ] || return 0
+  local round=0 results body resp
+  while [ "$round" -lt 3 ]; do
+    round=$((round + 1))
+    results="$(queued_results_json)"
+    body="{\"agent_version\":\"$VERSION\",\"site_version\":$(site_version_local),\"task_results\":[$results]}"
+    resp="$(curl -fsS --max-time 20 -X POST -H "Authorization: Bearer $AGENT_TOKEN" \
+      -H 'content-type: application/json' -d "$body" "$PANEL_URL/api/agent/checkin")" || return 0
+    : > "$QUEUE" 2>/dev/null || true
+    mkdir -p "$INSTALL_DIR"; beijing_now > "$INSTALL_DIR/last-checkin"
+    apply_config "$resp"
+    maybe_self_upgrade "$resp" || true
+    if execute_commands "$resp"; then
+      echo "签到取到排队命令并已执行，现在回送结果。"
+      continue
+    fi
+    load_cache
+    if [ "$RECHECK_COUNTRY" = "1" ]; then
+      echo "签到得知要更新 IP 记录，现在查一次并补报。"
+      sync_once manual recheck || true
+    fi
+    return 0
+  done
+}
 
 # ---------- 网站布置（真实执行，不再只记录命令）----------
 html_escape() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g'; }
@@ -580,24 +625,41 @@ EOF
 }
 # Cloudflare 隧道：cloudflared 主动连出，不用放行入站端口。
 # 令牌存 600 权限环境文件，不写进 systemd 单元明文展示。
+tunnel_log_reason() { # 从服务日志提炼一句原因（去掉令牌/长串，不外泄）
+  local log line
+  log="$(journalctl -u idle-tunnel.service -n 30 --no-pager -o cat 2>/dev/null | tail -n 30)"
+  [ -n "$log" ] || log="$(systemctl status idle-tunnel.service --no-pager -l 2>/dev/null | tail -n 20)"
+  line="$(printf '%s\n' "$log" | grep -iE 'error|failed|invalid|unauthorized|permission|exec format|no such file|connection refused|timeout|dns|certificate|token' | tail -n 1)"
+  [ -n "$line" ] || line="$(printf '%s\n' "$log" | grep -v '^$' | tail -n 1)"
+  printf '%s' "$line" | sed -E 's/[A-Za-z0-9+/=_-]{40,}/[已隐藏]/g' | cut -c1-160
+}
 start_tunnel() { # start_tunnel 隧道令牌 主机名 本地端口 -> 状态文字
   local token="$1" host="$2" port="$3" arch cfbin="$INSTALL_DIR/cloudflared"
-  [ -n "$token" ] && [ -n "$host" ] && [ -n "$port" ] || { echo "隧道未配置"; return 1; }
+  [ -n "$token" ] && [ -n "$host" ] && [ -n "$port" ] || { echo "隧道失败：令牌/主机名/端口缺失（令牌$([ -n "$token" ] && echo 有 || echo 无)，主机名 ${host:-无}，端口 ${port:-无}）"; return 1; }
+  case "$(uname -m)" in aarch64|arm64) arch=arm64 ;; x86_64|amd64) arch=amd64 ;; *) echo "隧道失败：不支持的架构 $(uname -m)"; return 1 ;; esac
+  # 已有二进制先验版本：下坏/下错架构的旧文件不能一直留着让服务起不来。
+  if [ -x "$cfbin" ] && ! "$cfbin" --version >/dev/null 2>&1; then
+    echo "cloudflared 现有文件校验不过（可能下坏或架构不对），重新下载 linux-$arch 版。"
+    rm -f "$cfbin"
+  fi
   if [ ! -x "$cfbin" ]; then
-    case "$(uname -m)" in aarch64|arm64) arch=arm64 ;; *) arch=amd64 ;; esac
     curl -fsSL --max-time 120 -o "$cfbin.tmp" \
       "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$arch" 2>/dev/null \
-      && chmod +x "$cfbin.tmp" && mv "$cfbin.tmp" "$cfbin" \
-      || { rm -f "$cfbin.tmp"; echo "隧道失败：cloudflared 下载失败"; return 1; }
+      && chmod +x "$cfbin.tmp" && "$cfbin.tmp" --version >/dev/null 2>&1 && mv "$cfbin.tmp" "$cfbin" \
+      || { rm -f "$cfbin.tmp"; echo "隧道失败：cloudflared 下载/校验失败（linux-$arch，检查机器能否访问 GitHub）"; return 1; }
   fi
+  local cfver; cfver="$("$cfbin" --version 2>/dev/null | head -1 | cut -c1-60)"
+  mkdir -p "$INSTALL_DIR"
   umask 077; printf 'TUNNEL_TOKEN=%s\n' "$token" > "$INSTALL_DIR/tunnel.env"; chmod 600 "$INSTALL_DIR/tunnel.env"
+  printf '%s %s\n' "$host" "$port" > "$INSTALL_DIR/tunnel.state"
   cat > "$SYSTEMD_DIR/idle-tunnel.service" <<EOF
 [Unit]
 Description=Oracle idle manager Cloudflare tunnel
-After=network.target idle-site.service
+After=network-online.target idle-site.service
+Wants=network-online.target
 [Service]
 EnvironmentFile=$INSTALL_DIR/tunnel.env
-ExecStart=$cfbin tunnel --no-autoupdate run --token \${TUNNEL_TOKEN}
+ExecStart=$cfbin tunnel --no-autoupdate run
 Restart=on-failure
 RestartSec=5
 [Install]
@@ -605,12 +667,24 @@ WantedBy=multi-user.target
 EOF
   systemctl daemon-reload 2>/dev/null || true
   systemctl enable idle-tunnel.service >/dev/null 2>&1 || true
-  systemctl restart idle-tunnel.service >/dev/null 2>&1 || { echo "隧道失败：cloudflared 服务启动失败"; return 1; }
-  if curl -fsS --max-time 5 --retry 8 --retry-delay 3 --retry-all-errors "https://$host/" >/dev/null 2>&1; then
-    echo "已布置（隧道 https://$host ，不用放行端口）"; return 0; fi
+  systemctl reset-failed idle-tunnel.service >/dev/null 2>&1 || true
+  if ! systemctl restart idle-tunnel.service >/dev/null 2>&1; then
+    echo "隧道失败：cloudflared 服务启动命令失败（$cfver）：$(tunnel_log_reason)"; return 1
+  fi
+  # 等服务稳定 + 公网 https 真响应，最多约 60 秒。
+  local i=0
+  while [ "$i" -lt 12 ]; do
+    if curl -fsS --max-time 5 "https://$host/" >/dev/null 2>&1; then
+      echo "已布置（隧道 https://$host ，不用放行端口）"; return 0
+    fi
+    systemctl is-active --quiet idle-tunnel.service 2>/dev/null || break
+    i=$((i + 1)); sleep 5
+  done
   if systemctl is-active --quiet idle-tunnel.service 2>/dev/null; then
-    echo "已布置（隧道服务已启动，https://$host 暂未响应，稍等再打开）"; return 0; fi
-  echo "隧道失败：cloudflared 服务没跑起来"; return 1
+    echo "已布置（隧道服务已启动，https://$host 暂未响应，稍等再打开；日志：$(tunnel_log_reason)）"; return 0
+  fi
+  echo "隧道失败：cloudflared 服务没跑起来（$cfver，架构 linux-$arch）：$(tunnel_log_reason)"
+  return 1
 }
 
 # 网站主机校验：域名顶级域必须是字母，或公网 IP（首段不能是 0/内网）。
@@ -656,14 +730,15 @@ for c in d.get("commands") or []:
     echo "执行网站布置：模板 ${template:-极简博客}，标题 ${title:-My Site}，语言 ${lang:-en-US}"
     if status="$(SITE_SEED="${sseed:-0}" deploy_site "$template" "$title" "$lang" "$sport_pref")"; then ok=true; else ok=false; fi
     local sport0; sport0="$(printf '%s' "$status" | sed -n 's/.*端口 \([0-9]*\).*/\1/p' | head -1)"
+    local tunnel_ok=0
     if [ "$ok" = "true" ] && [ -n "$ttoken" ] && [ -n "$sport0" ]; then
       local tstatus
-      if tstatus="$(start_tunnel "$ttoken" "$thost" "$sport0")"; then status="$tstatus"
+      if tstatus="$(start_tunnel "$ttoken" "$thost" "$sport0")"; then status="$tstatus"; tunnel_ok=1
       else status="$status；$tstatus，已走端口模式，需在甲骨文安全列表放行端口"; fi
     elif [ -n "$tnote" ]; then status="$status；$tnote"; fi
     local sport surl; sport="$(printf '%s' "$status" | sed -n 's/.*端口 \([0-9]*\).*/\1/p' | head -1)"
     load_ip_cache
-    surl=""; if valid_site_host "$thost"; then surl="https://$thost/";
+    surl=""; if [ "$tunnel_ok" = "1" ] && valid_site_host "$thost"; then surl="https://$thost/";
     elif [ -n "$sport" ] && valid_site_host "${PUBLIC_IP:-$CACHED_PUBLIC_IP}"; then
       if [ "$sport" = "80" ]; then surl="http://${PUBLIC_IP:-$CACHED_PUBLIC_IP}/"; else surl="http://${PUBLIC_IP:-$CACHED_PUBLIC_IP}:$sport/"; fi; fi
     queue_result "{\"id\":\"$(json_escape "$id")\",\"ok\":$ok,\"result\":\"$(json_escape "$status")\",\"site_status\":\"$(json_escape "$status")\",\"site_port\":${sport:-null},\"site_url\":\"$(json_escape "$surl")\",\"site_version\":$SITE_TEMPLATE_VERSION}"
@@ -691,18 +766,27 @@ maybe_self_upgrade() { # maybe_self_upgrade 响应JSON
 
 # 把面板回送的配置存进缓存，本地定时任务照缓存跑，不用问面板。
 apply_config() {
-  local resp="$1" paused site dev traffic detail recheck
-  load_cache
+  local resp="$1" paused site dev traffic detail recheck checkin old_checkin
+  load_cache; old_checkin="${CHECKIN_MINUTES:-5}"
   case "$resp" in *'"paused":true'*) paused=1 ;; *) paused=0 ;; esac
   case "$resp" in *'"site_enabled":true'*) site=1 ;; *) site=0 ;; esac
   case "$resp" in *'"dev_enabled":true'*) dev=1 ;; *) dev=0 ;; esac
   case "$resp" in *'"traffic_enabled":true'*) traffic=1 ;; *) traffic=0 ;; esac
   detail="$(printf '%s' "$resp" | sed -n 's/.*"sync_detail":"\([a-z]*\)".*/\1/p')"
   case "$resp" in *'"recheck_country":true'*) recheck=1 ;; *) recheck=0 ;; esac
+  checkin="$(printf '%s' "$resp" | sed -n 's/.*"checkin_minutes":\([0-9]*\).*/\1/p' | head -1)"
+  case "$checkin" in ''|*[!0-9]*) checkin="$old_checkin" ;; esac
+  [ "$checkin" -ge 1 ] 2>/dev/null && [ "$checkin" -le 1440 ] || checkin="$old_checkin"
   # 面板回送的 timezone 一律忽略：时间固定 UTC，不做选择。
   mkdir -p "$INSTALL_DIR"
-  printf 'PAUSED=%s\nSITE_ENABLED=%s\nDEV_ENABLED=%s\nTRAFFIC_ENABLED=%s\nSYNC_DETAIL=%s\nRECHECK_COUNTRY=%s\n' \
-    "$paused" "$site" "$dev" "$traffic" "${detail:-summary}" "$recheck" > "$CACHE"
+  printf 'PAUSED=%s\nSITE_ENABLED=%s\nDEV_ENABLED=%s\nTRAFFIC_ENABLED=%s\nSYNC_DETAIL=%s\nRECHECK_COUNTRY=%s\nCHECKIN_MINUTES=%s\n' \
+    "$paused" "$site" "$dev" "$traffic" "${detail:-summary}" "$recheck" "$checkin" > "$CACHE"
+  # 签到间隔变了（改密度/台数变化）：立刻改定时器，不用手动同步。
+  if [ "$checkin" != "$old_checkin" ] && [ "$(id -u)" = "0" ] \
+     && command -v systemctl >/dev/null 2>&1; then
+    CHECKIN_MINUTES="$checkin" install_checkin_unit >/dev/null 2>&1 || true
+    systemctl restart idle-agent-checkin.timer >/dev/null 2>&1 || true
+  fi
   # 自动分配的开发项目（内置精选池，面板下发，不用手动输入）：
   # 从同步回送 JSON 里提取 name|repo_url 存本地，定时任务照它跑。
   printf '%s' "$resp" | grep -o '"name":"[^"]*","repo_url":"[^"]*"' \
@@ -804,15 +888,45 @@ run_local_tasks() {
   sync_once task_end || true
 }
 
-# 本地定时器：systemd timer 每天在 UTC 白天 5 个时点触发本地任务
+# 本地定时器：任务 timer 每天在 UTC 白天 5 个时点触发本地任务；
+# 签到 timer 按面板间隔取排队命令（全天运行，布置不用等任务窗口）。
 # （UTC 07:30/10:30/13:30/16:30/19:30，OnCalendar 固定 UTC，
 # 不分区域时区）。RandomizedDelaySec 最多再延迟 30 分钟错开各台，
 # 最晚 20:00 UTC 启动，溢不进凌晨。不开 Persistent：错过的时点
 # 不补跑，免得半夜开机补触发；run_local_tasks 里还有窗口检查兜底。
-# 触发本身不产生网络请求，只有任务结束后的 sync_once 联系面板一次。
+# 任务结束完整同步一次；签到只发一个轻量请求取命令/配置。
+install_checkin_unit() {
+  mkdir -p "$SYSTEMD_DIR" 2>/dev/null || true
+  command -v systemctl >/dev/null 2>&1 || return 0
+  load_cache
+  local mins="${CHECKIN_MINUTES:-5}"
+  case "$mins" in ''|*[!0-9]*) mins=5 ;; esac
+  cat > "$SYSTEMD_DIR/idle-agent-checkin.service" <<EOF
+[Unit]
+Description=Oracle idle agent check-in (fetch queued commands)
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=$INSTALL_DIR/idle-agent.sh checkin
+EOF
+  cat > "$SYSTEMD_DIR/idle-agent-checkin.timer" <<EOF
+[Unit]
+Description=Check in with panel every ${mins} minutes for queued commands
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=${mins}min
+RandomizedDelaySec=30
+AccuracySec=30s
+Persistent=true
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl daemon-reload 2>/dev/null || true
+  systemctl enable --now idle-agent-checkin.timer 2>/dev/null || true
+}
 install_units() {
   mkdir -p "$SYSTEMD_DIR" 2>/dev/null || true
-  command -v systemctl >/dev/null 2>&1 || { echo "没有 systemd，跳过定时器安装（可用 cron 调 run-local）。"; return 0; }
+  command -v systemctl >/dev/null 2>&1 || { echo "没有 systemd，跳过定时器安装（可用 cron 调 run-local 和 checkin）。"; return 0; }
   cat > "$SYSTEMD_DIR/idle-agent.service" <<EOF
 [Unit]
 Description=Oracle idle agent local tasks
@@ -836,7 +950,9 @@ WantedBy=timers.target
 EOF
   systemctl daemon-reload 2>/dev/null || true
   systemctl enable --now idle-agent.timer 2>/dev/null || true
-  echo "本地定时器已安装：每天 UTC 白天 5 个时点跑本地任务（UTC 07:30~19:30，带随机延迟，UTC 凌晨不运行），平时静默。"
+  install_checkin_unit
+  load_cache
+  echo "定时器已安装：本地任务每天 UTC 白天 5 个时点跑（UTC 07:30~19:30，带随机延迟，UTC 凌晨不运行）；签到每 ${CHECKIN_MINUTES:-5} 分钟自动取排队命令并执行，不用手动同步。"
 }
 
 # ---------- 升级小管家（旧版救活入口）----------
@@ -874,8 +990,8 @@ uninstall_all() {
   printf '确认卸载？输入 yes 继续：'
   read -r ans
   [ "$ans" = "yes" ] || { echo "已取消"; return 0; }
-  systemctl disable --now idle-agent.timer idle-site.service idle-tunnel.service 2>/dev/null || true
-  rm -f "$SYSTEMD_DIR/idle-agent.service" "$SYSTEMD_DIR/idle-agent.timer" "$SYSTEMD_DIR/idle-site.service" "$SYSTEMD_DIR/idle-tunnel.service"
+  systemctl disable --now idle-agent.timer idle-agent-checkin.timer idle-site.service idle-tunnel.service 2>/dev/null || true
+  rm -f "$SYSTEMD_DIR/idle-agent.service" "$SYSTEMD_DIR/idle-agent.timer" "$SYSTEMD_DIR/idle-agent-checkin.service" "$SYSTEMD_DIR/idle-agent-checkin.timer" "$SYSTEMD_DIR/idle-site.service" "$SYSTEMD_DIR/idle-tunnel.service"
   systemctl daemon-reload 2>/dev/null || true
   rm -rf "$INSTALL_DIR"
   echo "已卸载。"
@@ -901,7 +1017,7 @@ install_self() {
   load_cache
   install_units
   echo "已安装小管家 $VERSION，面板：$PANEL_URL，令牌：$(mask_token)"
-  echo "现在注册同步一次，确认面板能看到这台机器；之后本地静默跑任务，任务结束才同步。"
+  echo "现在注册同步一次，确认面板能看到这台机器；之后签到定时器自动取命令执行，不用手动同步。"
   sync_once install || true
 }
 
@@ -916,7 +1032,7 @@ show_status() {
   echo "公网 IP 国家：${CACHED_COUNTRY:-未识别到，面板按未确定处理}（上次检查 ${CACHED_CHECKED_AT:-未检查} 北京时间；普通同步不查 IP；换 IP 后点面板按钮或菜单更新 IP 记录）"
   echo "状态：$([ "$PAUSED" = "1" ] && echo '已暂停（面板总开关）' || echo '本地任务运行中')"
   echo "开关（上次同步的配置）：网站 $SITE_ENABLED / 开发 $DEV_ENABLED / 流量 $TRAFFIC_ENABLED"
-  echo "今天已同步 $(syncs_today)/$MAX_SYNCS_PER_DAY 次；本地待送结果 $( [ -s "$QUEUE" ] && wc -l < "$QUEUE" || echo 0 ) 条"
+  echo "今天完整同步 $(syncs_today) 次（无次数上限）；自动签到每 ${CHECKIN_MINUTES:-5} 分钟一次，上次签到 $(cat "$INSTALL_DIR/last-checkin" 2>/dev/null || echo 未签到)；本地待送结果 $( [ -s "$QUEUE" ] && wc -l < "$QUEUE" || echo 0 ) 条"
   echo "北京时间：$(beijing_now)；UTC：$(utc_now)"
   echo "任务窗口：固定 UTC 白天 07:30~20:00 启动（北京时间 15:30~次日 04:00），UTC 凌晨 00:00~07:00 不运行"
   echo "流量账期 UTC 月：$(utc_month_key)（北京时间每月 1 日 08:00 重置）"
@@ -952,11 +1068,12 @@ case "${1:-menu}" in
   --upgrade-existing) upgrade_existing ;;
   --panel|--token) install_self "$@" ;;
   sync) load_conf; sync_once manual ;;
+  checkin) checkin_once ;;
   recheck-country) load_conf; sync_once manual recheck ;;
   run-local) run_local_tasks ;;
   status) show_status ;;
   upgrade) self_upgrade ;;
   uninstall) uninstall_all ;;
   menu) menu ;;
-  *) echo "用法：$0 [menu|sync|recheck-country|run-local|status|upgrade|uninstall|--upgrade-existing]"; exit 1 ;;
+  *) echo "用法：$0 [menu|sync|checkin|recheck-country|run-local|status|upgrade|uninstall|--upgrade-existing]"; exit 1 ;;
 esac

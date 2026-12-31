@@ -283,15 +283,15 @@ export function clampDailyCap(requested) {
 }
 
 // 密度偏好用硬上限的比例做预算（与 vps-panel-cf 相同：95%/70%/45%）。
-// 事件驱动同步下，密度管的是「同步详细程度 + 打开面板时的刷新」：
-// 精细=每个任务结束都同步完整结果、面板开着时 60 秒刷新一次；
-// 均衡=任务结果汇总同步、面板 5 分钟刷新；省额度=非紧急结果合并
-// 攒批同步、面板只在打开/手动刷新时拉数据。
-// 平时小管家在本地静默跑定时任务，不向 Cloudflare 发任何定时请求。
+// 密度同时决定小管家轻量签到间隔：精细 2 分钟、均衡 5 分钟、
+// 省额度 15 分钟。签到只取排队命令/配置并回送结果，面板一排队
+// （布置网站、改开关），小管家几分钟内自动领取执行，不用手动同步。
+// 台数多到会超预算时，签到间隔自动放大（见 estimateDailyUsage），
+// 任何密度/台数都突破不了本面板硬上限（请求 5000/天）。
 export const DENSITY_MODES = {
-  fine:    { label: '精细', factor: 0.95, syncDetail: 'full',    syncsPerMachinePerDay: 8, panelRefreshSec: 60 },
-  balanced:{ label: '均衡', factor: 0.70, syncDetail: 'summary', syncsPerMachinePerDay: 5, panelRefreshSec: 300 },
-  saver:   { label: '省额度', factor: 0.45, syncDetail: 'minimal', syncsPerMachinePerDay: 3, panelRefreshSec: 0 },
+  fine:    { label: '精细', factor: 0.95, syncDetail: 'full',    syncsPerMachinePerDay: 8, panelRefreshSec: 60, checkinMinutes: 2 },
+  balanced:{ label: '均衡', factor: 0.70, syncDetail: 'summary', syncsPerMachinePerDay: 5, panelRefreshSec: 300, checkinMinutes: 5 },
+  saver:   { label: '省额度', factor: 0.45, syncDetail: 'minimal', syncsPerMachinePerDay: 3, panelRefreshSec: 0, checkinMinutes: 15 },
 };
 export function normalizeDensity(v) { return DENSITY_MODES[v] ? v : 'balanced'; }
 export function normalizeCountMode(v) { return v === 'manual' ? 'manual' : 'auto'; }
@@ -345,20 +345,28 @@ export function beijingDayKey(date = new Date()) {
 }
 
 // 每日用量估算（算式写死在这里，界面显示和测试都用同一份）：
-// 事件驱动，没有定时请求。请求只来自三处：
-//   1) 小管家任务结束同步：每台每天按密度 8/5/3 次估（硬上限 12 次）；
-//   2) 打开面板：假设每天打开 6 次、合计停留 30 分钟，停留期间按
+// 请求来自四处：
+//   1) 小管家轻量签到：按密度每 2/5/15 分钟一次（均衡=每台每天
+//      288 次），台数多时自动放大间隔，见下方预算反推；
+//   2) 小管家完整同步：任务结束送流量/运行快照，每台每天按密度
+//      8/5/3 次估（手动/命令结果补报不设次数上限，由全局硬上限兜底）；
+//   3) 打开面板：假设每天打开 6 次、合计停留 30 分钟，停留期间按
 //      密度刷新（精细 60 秒/均衡 5 分钟/省额度不自动刷新）；
-//   3) 杂项 30 次/天（登录、改设置、项目池等）。
-// 节奏档位升高时同步次数按缩放减少（推迟非紧急同步），最少保留
-// 每台每天 1 次。单次成本估算（D1 行）：同步 读8/写3（令牌查机器+
-// 额度计数+更新机器行+清待下发+取排队命令），刷新 读(台数+12)/写1，
-// 打开/杂项 读4/写1。总量是每天几百次，离硬上限很远。
+//   4) 杂项 30 次/天（登录、改设置、项目池等）。
+// 签到间隔反推：先扣掉完整同步/面板/杂项的预留，再用剩余的
+// 请求/读/写预算除以台数，间隔只放大不缩小，估算总量因此永远
+// 在密度预算（硬上限的 95%/70%/45%）之内。节奏档位升高时签到
+// 间隔再乘 1/1.5/2/4，完整同步次数按缩放减少。
+// 单次成本估算（D1 行）：签到 读12/写1（令牌查机器+额度计数+
+// 查排队命令；机器行只在有变化时写），完整同步 读8/写3，
+// 刷新 读(台数+12)/写1，打开/杂项 读4/写1。
 export const ESTIMATE_ASSUMPTIONS = {
   panelOpensPerDay: 6, panelOpenMinutes: 30, miscRequests: 30,
+  checkin: { reads: 12, writes: 1 },
   sync: { reads: 8, writes: 3 }, refreshBaseReads: 12, refreshWrites: 1,
   misc: { reads: 4, writes: 1 },
 };
+export const CHECKIN_PACE_MULTIPLIERS = [1, 1.5, 2, 4];
 export function estimateDailyUsage({ effectiveCount, density = 'balanced', paceTier = 0, monitorOn = true }) {
   const n = Math.max(1, Math.floor(Number(effectiveCount) || 1));
   const mode = DENSITY_MODES[normalizeDensity(density)];
@@ -370,8 +378,8 @@ export function estimateDailyUsage({ effectiveCount, density = 'balanced', paceT
     writes: Math.floor(QUOTA_CAPS.writes * mode.factor * scale),
   };
   const A = ESTIMATE_ASSUMPTIONS;
-  // 暂停时小管家不开始新任务，只在当前任务结束时同步一次拿暂停状态，
-  // 之后静默；估算按每台每天最多 1 次同步、面板不自动刷新算。
+  // 暂停时小管家不开始新任务，但签到保留（省额度间隔），这样恢复
+  // 开关几分钟内就能送达，不用等任务结束或手动同步。
   const syncsPerMachine = monitorOn
     ? Math.max(1, Math.round(mode.syncsPerMachinePerDay * scale))
     : 1;
@@ -379,22 +387,45 @@ export function estimateDailyUsage({ effectiveCount, density = 'balanced', paceT
   const syncs = n * syncsPerMachine;
   const refreshes = panelRefreshSec > 0
     ? Math.floor(A.panelOpenMinutes * 60 / panelRefreshSec) : 0;
-  const requests = syncs + A.panelOpensPerDay + refreshes + A.miscRequests;
-  const reads = syncs * A.sync.reads + refreshes * (n + A.refreshBaseReads)
-    + (A.panelOpensPerDay + A.miscRequests) * A.misc.reads;
-  const writes = syncs * A.sync.writes + refreshes * A.refreshWrites
-    + (A.panelOpensPerDay + A.miscRequests) * A.misc.writes;
+  const other = {
+    requests: syncs + A.panelOpensPerDay + refreshes + A.miscRequests,
+    reads: syncs * A.sync.reads + refreshes * (n + A.refreshBaseReads)
+      + (A.panelOpensPerDay + A.miscRequests) * A.misc.reads,
+    writes: syncs * A.sync.writes + refreshes * A.refreshWrites
+      + (A.panelOpensPerDay + A.miscRequests) * A.misc.writes,
+  };
+  const desiredCheckinMinutes = monitorOn
+    ? Math.ceil(mode.checkinMinutes * CHECKIN_PACE_MULTIPLIERS[tier])
+    : Math.max(15, Math.ceil(mode.checkinMinutes * CHECKIN_PACE_MULTIPLIERS[tier]));
+  // 用剩余预算反推最小间隔：每台每天签到次数向上取整多算 1 次预留。
+  let checkinMinutes = desiredCheckinMinutes;
+  for (const k of ['requests', 'reads', 'writes']) {
+    const perCheckin = k === 'requests' ? 1 : A.checkin[k];
+    const avail = budget[k] - other[k] - n * perCheckin;
+    if (avail <= 0) { checkinMinutes = 1440; break; }
+    checkinMinutes = Math.max(checkinMinutes,
+      Math.ceil(n * 1440 * perCheckin / avail));
+  }
+  checkinMinutes = Math.min(1440, checkinMinutes);
+  const checkinsPerMachine = Math.ceil(1440 / checkinMinutes);
+  const checkins = n * checkinsPerMachine;
+  const requests = other.requests + checkins;
+  const reads = other.reads + checkins * A.checkin.reads;
+  const writes = other.writes + checkins * A.checkin.writes;
   return {
     effectiveCount: n, density: normalizeDensity(density), paceTier: tier, monitorOn,
     syncDetail: tier >= 2 ? 'minimal' : mode.syncDetail,
     deferNonUrgent: tier >= 1,
     syncsPerMachinePerDay: syncsPerMachine,
     maxSyncsPerMachinePerDay: MAX_SYNCS_PER_MACHINE_PER_DAY,
+    checkinMinutes, desiredCheckinMinutes,
+    checkinsPerMachinePerDay: checkinsPerMachine,
+    checkinAutoAdjusted: checkinMinutes > desiredCheckinMinutes,
     panelRefreshSec,
     budget, caps: QUOTA_CAPS,
     account_budget: accountBudgetBreakdown({ requests: Math.ceil(requests), reads: Math.ceil(reads), writes: Math.ceil(writes) }),
     estimate: { requests: Math.ceil(requests), reads: Math.ceil(reads), writes: Math.ceil(writes) },
-    breakdown: { syncs, panelOpens: A.panelOpensPerDay, refreshes, misc: A.miscRequests },
+    breakdown: { checkins, syncs, panelOpens: A.panelOpensPerDay, refreshes, misc: A.miscRequests },
   };
 }
 
@@ -421,16 +452,19 @@ export function applyCalibration(prevTier, result, now = new Date()) {
 
 // 单次接口的自计量成本估算（请求恒为 1，读/写按路径估）。
 export function endpointCost(path) {
+  if (path === '/api/agent/checkin') return { reads: 12, writes: 1 };
   if (path === '/api/agent/sync') return { reads: 8, writes: 3 };
   if (path === '/api/machines') return { reads: 42, writes: 1 };
   return { reads: 4, writes: 1 };
 }
 
-// 小管家同步每日硬上限：任务结束/安装/手动合计每台每天最多 12 次，
-// 超了结果先在本地队列合并攒着，下一次同步一起带上。
-export const MAX_SYNCS_PER_MACHINE_PER_DAY = 12;
-export function syncAllowed(syncsToday) {
-  return Number(syncsToday || 0) < MAX_SYNCS_PER_MACHINE_PER_DAY;
+// 完整同步不再设每台每日次数上限：旧上限 12 次会挡住手动同步和
+// 命令结果补报（布置完了结果送不回来）。额度改由轻量签到间隔
+// （按密度/台数自动放大）+ 面板全局硬上限（请求 5000/天）控制，
+// 手动同步和命令结果随时能送。保留常量供旧代码/界面兼容，0=不限。
+export const MAX_SYNCS_PER_MACHINE_PER_DAY = 0;
+export function syncAllowed(_syncsToday) {
+  return true;
 }
 
 // 北京时间部件（UTC+8 显式换算，不用服务器本地时区）。

@@ -159,7 +159,7 @@ export function panelHtml() {
 
   <section id="app" hidden>
     <div id="home-view">
-      <div class="banner paused" id="paused-banner">任务总开关已暂停。暂停将在每台机器下次任务结束同步时生效（正在跑的任务不会被打断），之后本地不再开始新任务；恢复同样在下次同步时生效。机器和数据都保留。</div>
+      <div class="banner paused" id="paused-banner">任务总开关已暂停。暂停将在每台机器下次签到时生效（几分钟内，正在跑的任务不会被打断），之后本地不再开始新任务；恢复同样在下次签到时生效。机器和数据都保留。</div>
       <div class="sortbar" id="sortbar"><span>拖动区域卡片调整顺序，松手自动保存；轻点任意处退出</span><button class="sortexit" id="sortExit" type="button">退出排序</button></div>
       <div class="grid" id="machines"></div>
     </div>
@@ -223,7 +223,7 @@ export function panelHtml() {
       <h2>额度与数据密度</h2>
       <div class="row"><span>任务总开关</span>
         <label class="switch"><input type="checkbox" id="monitor-master" checked><span class="track"></span><span class="knob"></span></label></div>
-      <p class="muted" id="monitor-state">任务运行中。暂停将在每台机器下次任务结束同步时生效，不会立刻停掉正在跑的任务。</p>
+      <p class="muted" id="monitor-state">任务运行中。暂停将在每台机器下次签到时生效（几分钟内），不会立刻停掉正在跑的任务。</p>
       <label>机器台数（自动按实际台数，手动可预留）</label>
       <div class="seg" id="count-mode">
         <button data-v="auto" class="on">自动</button>
@@ -239,7 +239,7 @@ export function panelHtml() {
         <button data-v="saver">省额度</button>
       </div>
       <div id="quota-info" class="muted" style="margin-top:10px;line-height:1.7"></div>
-      <p class="muted">没有定时请求：小管家本地静默跑任务，只在任务结束时同步一次（每台每天最多 12 次），打开面板时才拉快照。硬上限：请求 5000/天、D1 读 25 万/天、写 8000/天（全账号共享额度 10 万/500 万/10 万，本面板只占一小份）。手动台数选得比实际少会自动按实际台数算，任何选择都突破不了硬上限。用量跑得快会自动降低同步详细程度、推迟非紧急同步，第二天恢复。</p>
+      <p class="muted">全自动签到：小管家按密度间隔联系面板取排队命令（精细 2 分钟/均衡 5 分钟/省额度 15 分钟，均衡每台每天约 288 次），布置网站、改开关几分钟内自动执行，不用手动同步。台数多时签到间隔自动放大，估算总量不超密度预算。硬上限：请求 5000/天、D1 读 25 万/天、写 8000/天（全账号共享额度 10 万/500 万/10 万，本面板只占一小份）。手动台数选得比实际少会自动按实际台数算，任何选择都突破不了硬上限。用量跑得快会自动放慢签到、降低同步详细程度，第二天恢复。</p>
     </section>
 
     <section class="card" style="margin-top:14px" id="settings-card">
@@ -259,7 +259,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.23</footer>
+<footer>Oracle实例闲置管家 v1.0.24</footer>
 <div class="modal-mask" id="delete-mask"><div class="modal" role="alertdialog" aria-modal="true">
   <h3>删除这台机器？</h3>
   <div class="muted" id="delete-text"></div>
@@ -344,12 +344,12 @@ function countrySection(m){
       (m.last_ip_changed_at?'<br>上次 IP 变化：'+esc(m.last_ip_changed_at)+'（北京时间）':'')+
       '<br>换 IP 一般还在同一地区（如圣何塞），只是地址变了，国家通常不变；点下面按钮，下次同步时更新 IP 记录并确认国家，国家没变则语言/模板/项目匹配不变</div>'+
     '<p><button class="ghost" data-country-recheck="'+m.id+'"'+(m.country_recheck_pending?' disabled':'')+'>'+
-      (m.country_recheck_pending?'已排队，下次同步时更新IP记录':'我换了IP，更新IP记录')+'</button></p>'+
+      (m.country_recheck_pending?'已排队，下次签到时更新IP记录':'我换了IP，更新IP记录')+'</button></p>'+
     '<div class="row"><span>网站/项目语言</span><button class="ghost" data-lang-open="'+m.id+'">'+
       esc(cm.language_label||'美式英文 en-US')+
       (cm.language_source==='manual'?'（你选的）':cm.language_source==='country'?'（国家建议）':'（默认）')+' ›</button></div>'+
     '<div class="muted">自动分配项目：'+
-      ((m.dev_projects&&m.dev_projects.length)?m.dev_projects.map(x=>esc(x.name)+'（'+esc(x.stack||'')+' · '+esc(x.status||'已自动分配')+(x.last_result?' · '+esc(x.last_result):'')+'）').join('、'):'下次同步时自动分配')+'</div>'+
+      ((m.dev_projects&&m.dev_projects.length)?m.dev_projects.map(x=>esc(x.name)+'（'+esc(x.stack||'')+' · '+esc(x.status||'已自动分配')+(x.last_result?' · '+esc(x.last_result):'')+'）').join('、'):'下次签到时自动分配')+'</div>'+
     '<div class="country-edit"><input type="text" data-country-input="'+m.id+'" value="'+esc(m.country_code||'')+'" placeholder="手动国家：US / JP / 美国…，清空=不填">'+
     '<button class="ghost" data-country-save="'+m.id+'">保存</button></div>';
 }
@@ -414,7 +414,7 @@ function aliveMeta(m){
 function siteEntry(m,compact){
   const deployed=/^已布置/.test(m.site_status||'');
   if(deployed&&m.site_url)return '<a class="site-open" href="'+esc(m.site_url)+'" target="_blank" rel="noopener" onclick="event.stopPropagation()">打开网站↗</a>';
-  if(deployed)return '<span class="muted">已布置，打开入口待小管家下次同步上报地址</span>';
+  if(deployed)return '<span class="muted">已布置，打开入口待小管家下次签到上报地址</span>';
   return compact?'':'<span class="muted">布置后这里出现打开入口</span>';
 }
 function instanceRow(m){
@@ -429,7 +429,7 @@ function instanceRow(m){
   osLine(m)+
    '<div class="slimline"><span class="k">今日出站 '+fmtTraffic(m.today_up_gb)+'</span>'+
   '<span>本月 '+fmtTraffic(m.progress.usedGB)+' / '+m.progress.targetGB+' GB</span></div>'+
-  '<div class="slimline"><span class="k">'+esc((m.site_status==='布置排队中'?'布置排队中（等待小管家同步）':m.site_status)||'网站待布置')+
+  '<div class="slimline"><span class="k">'+esc((m.site_status==='布置排队中'?'布置排队中（等待小管家签到，几分钟内自动执行）':m.site_status)||'网站待布置')+
   (m.current_task?' · '+esc(m.current_task):(m.dev_status?' · '+esc(m.dev_status):''))+'</span></div>'+
   (siteEntry(m,true)?'<div class="slimline">'+siteEntry(m,true)+'</div>':'')+
   '<div class="inst-meta">'+aliveMeta(m)+
@@ -468,7 +468,7 @@ function detailHtml(m){
     (t.result?' · '+esc(String(t.result).slice(0,60)):'')+'</span></div>').join('')
     :'<div class="row"><span>最近记录</span><span class="muted">暂无（下次任务结束同步后出现）</span></div>';
   const proj=(m.dev_projects||[]).map(x=>esc(x.name)+'（'+esc(x.status||'已自动分配')+
-    (x.last_result?' · '+esc(x.last_result):'')+'）').join('、')||'下次同步时自动分配';
+    (x.last_result?' · '+esc(x.last_result):'')+'）').join('、')||'下次签到时自动分配';
   return '<div style="display:flex;justify-content:space-between;align-items:center">'+
   '<button class="backlink" id="detail-back">‹ 返回</button>'+
   '<button class="ghost" id="detail-refresh" type="button">刷新</button></div>'+
@@ -480,7 +480,7 @@ function detailHtml(m){
   (m.account_type==='upgraded'?'升级号':'免费号')+' · '+(m.last_sync_at?'在线（上次同步 '+esc(m.last_sync_at)+' 北京时间）':'尚未同步')+'</span></div>'+
   osLine(m)+
   '<div class="inst-meta">'+aliveMeta(m)+'<span>'+esc(m.data_as_of)+'</span>'+
-  ((m.config_pending||m.pending_count)?'<span><b>有待下发</b>：下次任务结束同步时送达</span>':'')+'</div>'+
+  ((m.config_pending||m.pending_count)?'<span><b>有待下发</b>：下次签到时送达（几分钟内）</span>':'')+'</div>'+
   '<div class="muted">网速档案：'+esc(m.speed_label)+' · 任务固定 UTC 白天 07:30~20:00 启动（'+esc(m.window_beijing)+'），UTC 凌晨不运行</div></section>'+
 
   '<section class="card" style="margin-top:14px"><h2>运行情况</h2><div class="detail-grid">'+
@@ -495,7 +495,7 @@ function detailHtml(m){
   (m.uptime_days!=null?'<small> · 已运行 '+fmtNum(m.uptime_days)+' 天</small>':'')+'</div>'+pctBar(0)+'</div>'+
   '</div><p class="muted">数据截至上次任务同步，没上报过的显示待同步，不编造数字。</p></section>'+
 
-  '<section class="card" style="margin-top:14px"><h2>流量</h2>'+(m.traffic_enabled?'':'<p class="muted">流量任务开关已关闭：不会跑流量任务，打开下方「流量任务」开关后下次同步生效。</p>')+
+  '<section class="card" style="margin-top:14px"><h2>流量</h2>'+(m.traffic_enabled?'':'<p class="muted">流量任务开关已关闭：不会跑流量任务，打开下方「流量任务」开关后下次签到生效。</p>')+
    '<div class="row"><span>今日出站 / 入站</span><span>'+fmtTraffic(m.today_up_gb)+' / '+fmtTraffic(m.today_down_gb)+'</span></div>'+
    '<div style="margin-top:10px"><b style="font-size:21px">'+fmtTraffic(p.usedGB)+'</b> <span class="muted">/ 本月目标 '+p.targetGB+' GB（UTC 自然月，北京时间每月 1 日 08:00 重置）</span></div>'+
   '<div class="bar"><i style="width:'+p.percent+'%"></i></div>'+
@@ -504,8 +504,9 @@ function detailHtml(m){
   '<section class="card" style="margin-top:14px"><h2>任务</h2>'+
   '<div class="row"><span>当前任务</span><span>'+esc(m.current_task||'无')+'</span></div>'+
   '<div class="row"><span>今日完成 / 失败</span><span>'+(m.tasks_done_today??'待同步')+' / '+(m.tasks_failed_today??'待同步')+'</span></div>'+
-  '<div class="row"><span>本地定时器</span><span>'+(m.timer_enabled===1||m.timer_enabled===true?'已启用 ✓':m.timer_enabled===0||m.timer_enabled===false?'未启用（下次同步自动补装）':'待小管家上报（升级后同步显示）')+'</span></div>'+
-  '<div class="row"><span>下次任务</span><span>北京时间 '+esc(m.next_task_beijing||'')+' 起（+0~30 分钟随机延迟，UTC 白天窗口）；北京时间 08:00~15:30 不运行、不同步</span></div>'+
+  '<div class="row"><span>本地定时器</span><span>'+(m.timer_enabled===1||m.timer_enabled===true?'已启用 ✓':m.timer_enabled===0||m.timer_enabled===false?'未启用（下次签到/同步自动补装）':'待小管家上报（升级后同步显示）')+'</span></div>'+
+  '<div class="row"><span>自动签到</span><span>'+(m.last_checkin_at?('每 '+(m.checkin_interval_minutes||5)+' 分钟取排队命令自动执行 · 上次签到 '+esc(m.last_checkin_at)+' 北京时间'):'尚未签到（旧版小管家升级后自动开启，之后不用手动同步）')+'</span></div>'+
+  '<div class="row"><span>下次任务</span><span>北京时间 '+esc(m.next_task_beijing||'')+' 起（+0~30 分钟随机延迟，UTC 白天窗口）；北京时间 08:00~15:30 不跑任务（签到照常取命令）</span></div>'+
   (m.timer_last_run?'<div class="row"><span>定时器上次触发</span><span class="muted">'+esc(m.timer_last_run)+'</span></div>':'')+
   '<div class="row"><span>上次任务结果</span><span class="muted">'+esc(m.last_task_result||'暂无（任务跑完同步后显示）')+'</span></div>'+
   taskRows+'</section>'+
@@ -519,14 +520,14 @@ function detailHtml(m){
   '<p style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="ghost" data-deploy="'+m.id+'">一键布置网站</button>'+
   '<button data-deploy-now="'+m.id+'">立即布置</button>'+siteEntry(m)+'</p>'+
   '<div class="row"><span>小管家版本</span><span class="muted">'+(m.agent_version?esc(m.agent_version):'未上报（旧版小管家，不认布置命令）')+'</span></div>'+
-  '<div data-deploy-now-box hidden><p class="muted">面板不能主动唤醒机器（无定时请求设计）。已排队布置，在这台机器终端运行下面一行：先把小管家升级到最新版（保留现有令牌，不用重填，旧版小管家也适用），再立刻同步执行布置并回传结果：</p>'+
+  '<div data-deploy-now-box hidden><p class="muted">已排队布置：新版小管家会在下次签到时自动执行（几分钟内），不用你动手。只有旧版小管家（还没开启自动签到）才需要在这台机器终端运行下面一行，最后一次手动升级（保留现有令牌，不用重填），之后全自动：</p>'+
   '<p><code data-sync-cmd>curl -fsSL '+location.origin+'/agent/idle-agent.sh | bash -s -- --upgrade-existing</code> <button class="ghost" data-copy-sync>复制命令</button></p></div></section>'+
 
   '<section class="card" style="margin-top:14px"><h2>开关</h2>'+
   SWITCHES.map(([k,label])=>'<div class="row"><span>'+label+'</span>'+
     '<label class="switch"><input type="checkbox" data-machine="'+m.id+'" data-switch="'+k+'" '+(m[k]?'checked':'')+'><span class="track"></span><span class="knob"></span></label></div>').join('')+
   countrySection(m)+
-  '<p class="muted">开关拨动立即保存、面板立即生效；机器在下次任务结束同步时收到新设置，运行中的任务不会被打断。</p>'+
+  '<p class="muted">开关拨动立即保存、面板立即生效；机器在下次签到时收到新设置（几分钟内），运行中的任务不会被打断。</p>'+
   '<div class="row"><span>区域（首页分组）</span><span class="alive-edit">'+
     '<input type="text" data-region-input="'+m.id+'" value="'+esc(m.region_name||'')+'" placeholder="如 圣何塞">'+
     '<button class="ghost" data-region-save="'+m.id+'">保存</button></span></div>'+
@@ -616,7 +617,7 @@ function fmtInterval(sec){ if(!sec) return '不自动刷新（手动）'; return
 function renderQuota(q){
   if(!q) return;
   $('#monitor-master').checked=!!q.monitor_on;
-  $('#monitor-state').textContent=q.monitor_on?'任务运行中。暂停将在每台机器下次任务结束同步时生效，不会立刻停掉正在跑的任务。':'已暂停：每台机器在下次任务结束同步时得知，之后不再开始新任务；恢复同样在下次同步时生效。';
+  $('#monitor-state').textContent=q.monitor_on?'任务运行中。暂停将在每台机器下次签到时生效（几分钟内），不会立刻停掉正在跑的任务。':'已暂停：每台机器在下次签到时得知（几分钟内），之后不再开始新任务；恢复同样在下次签到时生效。';
   $('#paused-banner').style.display=q.monitor_on?'none':'block';
   document.querySelectorAll('#count-mode button').forEach(b=>b.classList.toggle('on',b.dataset.v===q.count_mode));
   document.querySelectorAll('#density button').forEach(b=>b.classList.toggle('on',b.dataset.v===q.density));
@@ -632,8 +633,9 @@ function renderQuota(q){
   $('#quota-info').innerHTML=
     '实际 '+q.actual_count+' 台 · 按 '+q.effective_count+' 台算 · 节奏档位 '+q.pace_tier+'（全账号档位 '+(q.account_tier||0)+'）<br>'+
     '你选的密度：'+(densityLabel[q.density]||q.density)+' · 实际生效：'+(densityLabel[q.effective_density]||q.effective_density)+(q.density_downgraded?'（已自动降档：'+esc(q.density_reason||'')+'）':'')+'<br>'+
-    '同步详细程度 '+q.sync_detail+' · 每台每天约同步 '+q.syncs_per_machine_per_day+' 次（上限 '+q.max_syncs_per_machine_per_day+' 次）· 面板打开时刷新 '+fmtInterval(q.panel_refresh_sec)+'<br>'+
-    '预计每天请求约 '+e.requests+' 次 = 任务结束同步 '+q.breakdown.syncs+' + 打开面板 '+q.breakdown.panelOpens+' + 停留刷新 '+q.breakdown.refreshes+' + 杂项 '+q.breakdown.misc+'（本面板上限 '+fmtN(q.caps.requests)+'）；D1 读 '+fmtN(e.reads)+' / '+fmtN(q.caps.reads)+'，写 '+fmtN(e.writes)+' / '+fmtN(q.caps.writes)+'<br>'+
+    '自动签到：每 '+q.checkin_minutes+' 分钟一次（每台每天约 '+q.checkins_per_machine_per_day+' 次'+(q.checkin_auto_adjusted?'，台数多已自动放慢，原定每 '+q.desired_checkin_minutes+' 分钟':'')+'），排队命令几分钟内自动执行，不用手动同步<br>'+
+    '同步详细程度 '+q.sync_detail+' · 每台每天约完整同步 '+q.syncs_per_machine_per_day+' 次（手动/命令结果补报无次数上限）· 面板打开时刷新 '+fmtInterval(q.panel_refresh_sec)+'<br>'+
+    '预计每天请求约 '+e.requests+' 次 = 自动签到 '+q.breakdown.checkins+' + 完整同步 '+q.breakdown.syncs+' + 打开面板 '+q.breakdown.panelOpens+' + 停留刷新 '+q.breakdown.refreshes+' + 杂项 '+q.breakdown.misc+'（本面板上限 '+fmtN(q.caps.requests)+'）；D1 读 '+fmtN(e.reads)+' / '+fmtN(q.caps.reads)+'，写 '+fmtN(e.writes)+' / '+fmtN(q.caps.writes)+'<br>'+
     '占全账号免费额度预计：请求 '+ep.requests+'% · 读 '+ep.reads+'% · 写 '+ep.writes+'%<br>'+
     '<b>全账号共享预算（所有 CF 项目一起算）</b><br>'+rows+'<br>'+
     '本面板 + vps-panel-cf 合并上限：请求 '+fmtN(ab.combined_caps&&ab.combined_caps.requests)+' / 100,000 · 读 '+fmtN(ab.combined_caps&&ab.combined_caps.reads)+' / 5,000,000 · 写 '+fmtN(ab.combined_caps&&ab.combined_caps.writes)+' / 100,000，仍给其他项目留余量；密度选多高都突破不了本面板硬上限。<br>'+
@@ -675,7 +677,7 @@ function bindSwitches(){
     const m=(window.__machines||[]).find(x=>x.id===sw.dataset.machine);
     try{ await api('/api/machines/'+sw.dataset.machine+'/settings',{method:'PATCH',body:JSON.stringify(body)});
       if(m) m[sw.dataset.switch]=sw.checked?1:0;
-      toast('已立即保存，下次同步时机器生效'); }
+      toast('已立即保存，下次签到时机器生效（几分钟内）'); }
     catch(e){ sw.checked=!sw.checked; toast('保存失败，已恢复'); }
   });
 }
@@ -694,8 +696,8 @@ function bindCountry(){
     catch(e){ toast('保存失败：'+e.message); }
   });
   document.querySelectorAll('[data-country-recheck]').forEach(b=>b.onclick=async()=>{
-    b.disabled=true; b.textContent='已排队，下次同步时更新IP记录';
-    try{ await api('/api/machines/'+b.dataset.countryRecheck+'/country/recheck',{method:'POST',body:'{}'}); toast('已排队，下次同步时更新IP记录并确认国家'); load(); }
+    b.disabled=true; b.textContent='已排队，下次签到时更新IP记录';
+    try{ await api('/api/machines/'+b.dataset.countryRecheck+'/country/recheck',{method:'POST',body:'{}'}); toast('已排队，下次签到时更新IP记录并确认国家'); load(); }
     catch(e){ toast('排队失败：'+e.message); load(); }
   });
   document.querySelectorAll('[data-country-save]').forEach(b=>b.onclick=async()=>{
@@ -715,7 +717,7 @@ function bindLang(){
     $('#sheet-mask').style.display='block'; $('#lang-sheet').style.display='block';
     document.querySelectorAll('[data-lang-code]').forEach(ob=>ob.onclick=async()=>{
       try{ await api('/api/machines/'+mid+'/settings',{method:'PATCH',body:JSON.stringify({language_code:ob.dataset.langCode})});
-        toast('语言已保存，下次同步时生效'); }
+        toast('语言已保存，下次签到时生效'); }
       catch(e){ toast('保存失败：'+e.message); }
       $('#sheet-mask').style.display='none'; $('#lang-sheet').style.display='none'; load();
     });
@@ -730,14 +732,14 @@ function bindDeploy(){
     const st=document.querySelector('[data-site-status]');
     const mid=b.dataset.deploy||b.dataset.deployNow;
     try{ await api('/api/machines/'+mid+'/site/deploy',{method:'POST',body:JSON.stringify({template:'极简博客',title:'My Site'})});
-      b.textContent='已排队，等待小管家同步';
-      if(st) st.textContent='布置排队中（等待小管家同步）';
+      b.textContent='已排队，等待小管家签到（几分钟内自动执行）';
+      if(st) st.textContent='布置排队中（等待小管家签到，几分钟内自动执行）';
       const m=(window.__machines||[]).find(x=>x.id===mid);
-      if(m) m.site_status='布置排队中（等待小管家同步）';
+      if(m) m.site_status='布置排队中（等待小管家签到，几分钟内自动执行）';
       const now=b.hasAttribute('data-deploy-now');
       if(now){ const box=document.querySelector('[data-deploy-now-box]'); if(box) box.hidden=false;
-        b.textContent='已排队，运行下面命令立即执行'; toast('已排队：复制命令到机器终端运行，立刻布置'); }
-      else { toast('布置已排队：留在本页，机器下次同步时执行'); load(); }
+        b.textContent='已排队，下次签到自动执行'; toast('已排队：小管家下次签到自动布置（几分钟内）'); }
+      else { toast('布置已排队：小管家下次签到自动执行（几分钟内），不用手动同步'); load(); }
     }catch(e){ b.disabled=false; b.textContent=label; toast('布置排队失败：'+e.message); }
   });
   document.querySelectorAll('[data-copy-sync]').forEach(b=>b.onclick=async()=>{
@@ -789,14 +791,14 @@ $('#app-name-save').onclick=async()=>{
   }catch(e){ toast('保存失败：'+e.message); }
 };
 $('#monitor-master').onchange=async(e)=>{
-  try{ await patchSettings({monitor_master:e.target.checked?1:0}); toast(e.target.checked?'已恢复，下次同步时各机生效':'已暂停，下次同步时各机生效'); }
+  try{ await patchSettings({monitor_master:e.target.checked?1:0}); toast(e.target.checked?'已恢复，下次签到时各机生效':'已暂停，下次签到时各机生效'); }
   catch(err){ e.target.checked=!e.target.checked; toast('保存失败，已恢复'); }
 };
 document.querySelectorAll('#count-mode button').forEach(b=>b.onclick=async()=>{
   try{ await patchSettings({quota_count_mode:b.dataset.v}); toast('已保存'); }catch(e){ toast('保存失败'); }
 });
 document.querySelectorAll('#density button').forEach(b=>b.onclick=async()=>{
-  try{ await patchSettings({quota_density:b.dataset.v}); toast('密度已保存，下次同步时各机生效'); }catch(e){ toast('保存失败'); }
+  try{ await patchSettings({quota_density:b.dataset.v}); toast('密度已保存，下次签到时各机生效'); }catch(e){ toast('保存失败'); }
 });
 $('#manual-count').oninput=e=>{ $('#manual-count-label').textContent=e.target.value; };
 $('#manual-count-save').onclick=async()=>{
@@ -808,7 +810,7 @@ $('#manual-count-save').onclick=async()=>{
 // 弹出层打开/排序拖动/横滑时不触发。松开后查 /api/machines 版本号，
 // 有新版整页加载新版（不用退出重进），无新版只刷新数据。
 // 桌面手动刷新走同一逻辑；版本变化时顶部胶囊提示约 2.5 秒。
-const PANEL_VERSION='v1.0.23';
+const PANEL_VERSION='v1.0.24';
 var ptrEl=document.getElementById('ptr'),ptrTxt=document.getElementById('ptrTxt');
 
 // 左边缘右滑返回（照 vps-panel-cf）：详情/设置页 1:1 跟手、首页视差
