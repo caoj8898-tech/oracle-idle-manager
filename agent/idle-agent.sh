@@ -9,7 +9,7 @@
 # 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
 set -u
 
-VERSION="v1.0.21"
+VERSION="v1.0.22"
 INSTALL_DIR="${IDLE_AGENT_DIR:-/opt/idle-agent}"
 SITE_DIR="$INSTALL_DIR/site"
 CONF="$INSTALL_DIR/agent.conf"
@@ -440,7 +440,7 @@ article.body p{font-size:17px;color:#333336}
 footer{border-top:1px solid rgba(0,0,0,.08);color:#6e6e73;font-size:14px}
 .foot{max-width:980px;margin:0 auto;padding:26px 22px;display:flex;gap:20px;flex-wrap:wrap}
 .foot span{margin-right:auto}
-.thumb{height:120px;border-radius:14px;margin:-6px -6px 16px;background:linear-gradient(135deg,#0a84ff,#5e5ce6)} .thumb.b{background:linear-gradient(135deg,#30d158,#0a84ff)} .thumb.c{background:linear-gradient(135deg,#ff9f0a,#ff375f)} .chip{display:inline-block;background:#eef2ff;color:#345;padding:3px 10px;border-radius:999px;font-size:13px;margin:2px} input,textarea{width:100%;padding:12px;border:1px solid #d2d2d7;border-radius:12px;font:inherit;margin:6px 0 14px} button{background:#0071e3;color:#fff;border:0;padding:12px 22px;border-radius:999px;font:inherit;cursor:pointer} .searchbox{max-width:640px;margin:0 auto} @media(max-width:640px){.nav{gap:18px}.hero{padding:56px 4px 40px}}"""
+.thumb{height:120px;border-radius:14px;margin:-6px -6px 16px;background:linear-gradient(135deg,#0a84ff,#5e5ce6)} .thumb.b{background:linear-gradient(135deg,#30d158,#0a84ff)} .thumb.c{background:linear-gradient(135deg,#ff9f0a,#ff375f)} .chip{display:inline-block;background:#eef2ff;color:#345;padding:3px 10px;border-radius:999px;font-size:13px;margin:2px} input,textarea{width:100%;padding:12px;border:1px solid #d2d2d7;border-radius:12px;font:inherit;margin:6px 0 14px} button{background:#0071e3;color:#fff;border:0;padding:12px 22px;border-radius:999px;font:inherit;cursor:pointer} .searchbox{max-width:640px;margin:0 auto} .layout{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:28px;align-items:start} aside.side{position:sticky;top:76px;display:grid;gap:16px} .side .card{padding:20px} .side h3{font-size:16px} .side ul{list-style:none;padding:0;margin:0} .side li{padding:6px 0;border-bottom:1px solid #f0f0f2} article.body p{font-size:18px;line-height:1.75} @media(max-width:860px){.layout{grid-template-columns:1fr}aside.side{position:static}} @media(max-width:640px){.nav{gap:18px}.hero{padding:56px 4px 40px}}"""
 def page(name,body):
   doc=f"""<!DOCTYPE html>
 <html lang="{html.escape(lang)}"><head><meta charset="utf-8">
@@ -466,7 +466,12 @@ svg='<svg viewBox="0 0 720 180" style="width:100%;max-width:720px;height:auto" r
 chips="".join(f'<a class="chip" href="/archive.html">{html.escape(c)}</a>' for c in CATS)
 tagchips="".join(f'<a class="chip" href="/search.html?q={html.escape(t)}">#{html.escape(t)}</a>' for t in TAGS)
 files["index.html"]=page(title,f'<section class="hero"><h1>{T}</h1><p>{html.escape(hero_sub)}</p><div style="margin-top:32px">{svg}</div></section><h2 class="sec">{labels["cats"]}</h2><p>{chips}</p><h2 class="sec">{latest}</h2><div class="grid">{cards()}</div><h2 class="sec">{labels["tags"]}</h2><p>{tagchips}</p>')
-files["articles.html"]=page(nav[1],f'<h2 class="sec" style="padding-top:40px">{latest}</h2><div class="grid">{cards()}</div>')
+def sidebar():
+  recent="".join(f'<li><a href="/article-{i+1}.html">{html.escape(a[0])}</a></li>' for i,a in enumerate(arts[:4]))
+  cats="".join(f'<li><a href="/archive.html">{html.escape(c)}</a></li>' for c in CATS)
+  tags="".join(f'<a class="chip" href="/search.html?q={html.escape(t)}">#{html.escape(t)}</a>' for t in TAGS)
+  return f'<aside class="side"><div class="card"><h3>{latest}</h3><ul>{recent}</ul></div><div class="card"><h3>{labels["cats"]}</h3><ul>{cats}</ul></div><div class="card"><h3>{labels["tags"]}</h3><p>{tags}</p></div></aside>'
+files["articles.html"]=page(nav[1],f'<h2 class="sec" style="padding-top:40px">{latest}</h2><div class="layout"><div class="grid">{cards()}</div>{sidebar()}</div>')
 for i,a in enumerate(arts):
   paras="".join(f"<p>{html.escape(x)}</p>" for x in a[2])
   files[f"article-{i+1}.html"]=page(a[0],f'<article class="body"><h1>{html.escape(a[0])}</h1><p>{html.escape(a[1])}</p>{paras}<p><a href="/articles.html">← {nav[1]}</a></p></article>')

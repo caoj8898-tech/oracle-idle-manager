@@ -366,7 +366,7 @@ await test('一台机器的开关不影响另一台', async () => {
   const a = machines.find((m) => m.id === machineA);
   const b = machines.find((m) => m.id === machineB);
   assert.equal(a.traffic_enabled, 1);
-  assert.equal(b.traffic_enabled, 1); // v1.0.21 流量任务默认开
+  assert.equal(b.traffic_enabled, 1); // v1.0.22 流量任务默认开
   assert.equal(b.dev_enabled, 1);
   assert.ok(a.progress.targetGB >= 500 && a.progress.targetGB <= 1000);
 });
@@ -415,7 +415,7 @@ await test('配置待下发：改开关/布置网站先排队，下次同步送�
   // 旧小管家丢命令：下次同步重发同一条（幂等），不再永久排队
   const j2 = await (await syncA()).json();
   assert.equal(j2.commands.length, 1); assert.equal(j2.commands[0].id, j.commands[0].id);
-  assert.equal(j2.agent_version, 'v1.0.21');
+  assert.equal(j2.agent_version, 'v1.0.22');
   // 下一次同步把命令执行结果送回来 -> 状态变已布置，不再排队
   r = await syncA({ task_results: [{ id: j.commands[0].id, ok: true,
     result: '已布置（端口 80，健康检查通过）', site_status: '已布置（端口 80，健康检查通过）', site_version: 2 }] });
@@ -1318,7 +1318,7 @@ await test('主屏幕图标与 manifest：路由、PNG、名称、页面引用�
   const html = panelHtml();
   for (const needle of ['rel="apple-touch-icon"','/apple-touch-icon.png',
       'rel="manifest"','/manifest.webmanifest','rel="icon"','theme-color',
-      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.21'])
+      'apple-mobile-web-app-capable','apple-mobile-web-app-title','v1.0.22'])
     assert.ok(html.includes(needle), '页面缺少 ' + needle);
 });
 
@@ -1408,7 +1408,7 @@ await test('首页区域分组与详情页界面：国旗、无 Oracle 标记、
   assert.ok(row.indexOf('∞ 无限期') >= 0 || row.includes('aliveMeta'), '无限期在存活天数前');
   const agent = readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8');
   assert.ok(agent.includes('detect_cpu_percent') && agent.includes('cpu_percent'), '小管家上报详情运行数据');
-  assert.ok(agent.includes('v1.0.21'));
+  assert.ok(agent.includes('v1.0.22'));
 });
 
 
@@ -1531,7 +1531,7 @@ await test('删除确认弹窗：显示机器名，取消不调用接口，确�
   const html = panelHtml();
   for (const k of ['删除这台机器', 'data-delete-machine', 'id="delete-mask"',
     'id="delete-cancel"', 'id="delete-confirm"', '确认删除', "method:'DELETE'",
-    'button.danger', '#ff3b30', 'v1.0.21'])
+    'button.danger', '#ff3b30', 'v1.0.22'])
     assert.ok(html.includes(k), '界面缺少 ' + k);
   // 删除按钮在详情页最底部（开关卡片之后）
   const detail = html.slice(html.indexOf('function detailHtml'), html.indexOf('function openDetail'));
@@ -1611,10 +1611,10 @@ await test('下拉刷新照 vpscf：胶囊/阈值/版本对比/桌面手动刷�
     "$('#refresh-btn').onclick=()=>ptrRefresh()", 'idlePanelLastVersion'])
     assert.ok(html.includes(k), '下拉刷新缺少 ' + k);
   const list = await (await call(env, '/api/machines', { headers: { cookie } })).json();
-  assert.equal(list.version, 'v1.0.21', '/api/machines 要回版本号供下拉对比');
+  assert.equal(list.version, 'v1.0.22', '/api/machines 要回版本号供下拉对比');
 });
 
-await test('v1.0.21 去重/中文任务/打开网站入口/立即布置/toast不重叠/下次同步说明', async () => {
+await test('v1.0.22 去重/中文任务/打开网站入口/立即布置/toast不重叠/下次同步说明', async () => {
   const html = panelHtml();
   for (const k of ['布置网站','已下发','打开网站↗','布置后这里出现打开入口','siteEntry',
     '立即布置','--upgrade-existing','location.origin','小管家版本','未上报（旧版小管家','复制命令','面板不能主动唤醒机器',
@@ -1683,10 +1683,10 @@ await test('旧版小管家救活：--upgrade-existing 保留令牌升级，同�
       res.setHeader('content-type', 'application/json');
       if ((b.task_results || []).length) {
         reported = b.task_results[0];
-        res.end(JSON.stringify({ ok: true, paused: false, commands: [], agent_version: 'v1.0.21',
+        res.end(JSON.stringify({ ok: true, paused: false, commands: [], agent_version: 'v1.0.22',
           config: { site_enabled: true, dev_enabled: true, traffic_enabled: true, sync_detail: 'summary', recheck_country: false, dev_projects: [] } }));
       } else {
-        res.end(JSON.stringify({ ok: true, paused: false, agent_version: 'v1.0.21',
+        res.end(JSON.stringify({ ok: true, paused: false, agent_version: 'v1.0.22',
           commands: [{ id: 'task-old-1', type: 'site_deploy', status: 'dispatched',
             payload: JSON.stringify({ template: '极简博客', title: 'My Site', language: 'en-GB' }) }],
           config: { site_enabled: true, dev_enabled: true, traffic_enabled: true, sync_detail: 'summary', recheck_country: false, dev_projects: [] } }));
@@ -1703,16 +1703,16 @@ await test('旧版小管家救活：--upgrade-existing 保留令牌升级，同�
                IDLE_SITE_PORT: '61099', PATH: fakebin + ':' + process.env.PATH },
         timeout: 60000 },
       (e, stdout, stderr) => e ? reject(new Error(stdout + stderr)) : resolve(stdout)));
-    assert.match(out, /小管家已升级到 v1.0.21/);
+    assert.match(out, /小管家已升级到 v1.0.22/);
     assert.match(out, /执行网站布置/);
     assert.ok(reported && reported.id === 'task-old-1' && reported.ok === true,
       '布置结果要在同轮同步回传: ' + JSON.stringify(reported));
     assert.match(reported.site_status, /已布置/);
     assert.ok(fs.existsSync(dir + '/site/index.html'), '网站文件已生成');
-    assert.match(fs.readFileSync(dir + '/idle-agent.sh', 'utf8'), /VERSION="v1.0.21"/);
+    assert.match(fs.readFileSync(dir + '/idle-agent.sh', 'utf8'), /VERSION="v1.0.22"/);
     assert.ok(fs.existsSync(dir + '/idle-agent.sh.bak'), '旧脚本有备份');
     assert.match(fs.readFileSync(dir + '/agent.conf', 'utf8'), /AGENT_TOKEN=test-token-keep/, '令牌保留不用重填');
-    assert.ok(syncBodies.every((b) => b.agent_version === 'v1.0.21'), '新版同步上报 agent_version');
+    assert.ok(syncBodies.every((b) => b.agent_version === 'v1.0.22'), '新版同步上报 agent_version');
   } finally { server.close(); }
   // 面板落库 agent_version；旧版不上报时保留空，详情显示未上报（旧版）
   const env8 = makeEnv();
@@ -1724,10 +1724,10 @@ await test('旧版小管家救活：--upgrade-existing 保留令牌升级，同�
   await sync8(); // 旧版形态：不带 agent_version
   let list = await (await call(env8, '/api/machines', { headers: { cookie: c8 } })).json();
   assert.equal(list.machines.find((x) => x.id === mk.id).agent_version, '');
-  const j = await (await sync8({ agent_version: 'v1.0.21' })).json();
-  assert.equal(j.agent_version, 'v1.0.21');
+  const j = await (await sync8({ agent_version: 'v1.0.22' })).json();
+  assert.equal(j.agent_version, 'v1.0.22');
   list = await (await call(env8, '/api/machines', { headers: { cookie: c8 } })).json();
-  assert.equal(list.machines.find((x) => x.id === mk.id).agent_version, 'v1.0.21');
+  assert.equal(list.machines.find((x) => x.id === mk.id).agent_version, 'v1.0.22');
 });
 
 
@@ -1754,7 +1754,7 @@ await test('详情页刷新按钮 + 详情下拉刷新，同查新版逻辑', ()
 
 
 
-await test('v1.0.21 网站端口只用60000以上：占用自动换、健康检查、安全列表提醒、未启动自动重布置', async () => {
+await test('v1.0.22 网站端口只用60000以上：占用自动换、健康检查、安全列表提醒、未启动自动重布置', async () => {
   const fs = await import('node:fs'); const os = await import('node:os');
   const http = await import('node:http');
   const { execFileSync } = await import('node:child_process');
@@ -1814,15 +1814,15 @@ esac
   const redeploy = j.commands.filter((c)=>c.type==='site_deploy');
   assert.equal(redeploy.length, 1, '未启动服务应自动重新排一条布置任务');
   assert.notEqual(redeploy[0].id, cmd.id);
-  await sync9({ agent_version:'v1.0.21', task_results:[{id:redeploy[0].id, ok:true,
+  await sync9({ agent_version:'v1.0.22', task_results:[{id:redeploy[0].id, ok:true,
     result:'已布置（文件已生成，未启动服务：本机没有 python3）',
     site_status:'已布置（文件已生成，未启动服务：本机没有 python3）', site_version:2}] });
-  j = await (await sync9({ agent_version:'v1.0.21' })).json();
+  j = await (await sync9({ agent_version:'v1.0.22' })).json();
   assert.equal(j.commands.filter((c)=>c.type==='site_deploy').length, 0,
     '新版还未启动不能每次同步循环重排');
 });
 
-await test('v1.0.21 隧道全自动零输入：部署密钥令牌+面板域名推导+建隧道DNS+删除清理+令牌不回显', async () => {
+await test('v1.0.22 隧道全自动零输入：部署密钥令牌+面板域名推导+建隧道DNS+删除清理+令牌不回显', async () => {
   const calls = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, opt = {}) => {
@@ -1854,7 +1854,7 @@ await test('v1.0.21 隧道全自动零输入：部署密钥令牌+面板域名�
     assert.ok(calls.some((x) => x.includes('/dns_records')), '应建 DNS');
     // 小管家同步领任务：payload 带隧道令牌和主机名，端口 60000 以上
     const tok = mk.install_command.match(/--token (\S+)/)[1];
-    const j = await (await call(env, '/api/agent/sync', post({ event: 'manual', agent_version: 'v1.0.21' }, { authorization: `Bearer ${tok}` }))).json();
+    const j = await (await call(env, '/api/agent/sync', post({ event: 'manual', agent_version: 'v1.0.22' }, { authorization: `Bearer ${tok}` }))).json();
     const cmd = j.commands.find((x) => x.type === 'site_deploy');
     const payload = JSON.parse(cmd.payload);
     assert.equal(payload.tunnel_token, 'tunnel-token-xyz');
@@ -1874,7 +1874,7 @@ await test('v1.0.21 隧道全自动零输入：部署密钥令牌+面板域名�
     assert.ok(calls.some((x) => x.startsWith('DELETE') && x.includes('/cfd_tunnel/tun1')));
     // UI 卡片与小管家 cloudflared
     const html = panelHtml();
-    for (const k of ['网站隧道（全自动）', '自动获取状态', '测试隧道连接', '备用手动覆盖', 'v1.0.21'])
+    for (const k of ['网站隧道（全自动）', '自动获取状态', '测试隧道连接', '备用手动覆盖', 'v1.0.22'])
       assert.ok(html.includes(k), 'UI 缺少 ' + k);
     const agent = readFileSync(new URL('../agent/idle-agent.sh', import.meta.url), 'utf8');
     for (const k of ['cloudflared', 'idle-tunnel.service', 'tunnel_token', '不用放行端口'])
@@ -1904,7 +1904,7 @@ await test('隧道防堆积：超10天未同步打开面板自动清理，回来
     const mk = await (await call(env, '/api/machines', post({ name: 'Stale-1', account_type: 'free' }, { cookie: c }))).json();
     await call(env, `/api/machines/${mk.id}/site/deploy`, post({ template: '极简博客', title: 'My Site' }, { cookie: c }));
     const tok = mk.install_command.match(/--token (\S+)/)[1];
-    await call(env, '/api/agent/sync', post({ event: 'manual', agent_version: 'v1.0.21' }, { authorization: `Bearer ${tok}` }));
+    await call(env, '/api/agent/sync', post({ event: 'manual', agent_version: 'v1.0.22' }, { authorization: `Bearer ${tok}` }));
     // 默认 10 天：8 天没同步不清理
     const old8 = new Date(Date.now() - 8 * 86400e3 + 8 * 3600e3).toISOString().slice(0, 19).replace('T', ' ');
     await env.DB.prepare('UPDATE machines SET last_sync_at=? WHERE id=?').bind(old8, mk.id).run();
@@ -1923,7 +1923,7 @@ await test('隧道防堆积：超10天未同步打开面板自动清理，回来
     assert.ok(calls.some((x) => x.startsWith('DELETE') && x.includes('/cfd_tunnel/tun9')));
     assert.ok(calls.some((x) => x.startsWith('DELETE') && x.includes('/dns_records/dns9')));
     // 机器回来同步：自动重建隧道并下发布置
-    const j = await (await call(env, '/api/agent/sync', post({ event: 'manual', agent_version: 'v1.0.21' }, { authorization: `Bearer ${tok}` }))).json();
+    const j = await (await call(env, '/api/agent/sync', post({ event: 'manual', agent_version: 'v1.0.22' }, { authorization: `Bearer ${tok}` }))).json();
     const cmd = j.commands.find((x) => x.type === 'site_deploy');
     assert.ok(cmd, '回来同步应自动重新布置');
     assert.equal(JSON.parse(cmd.payload).tunnel_token, 'tok9');
@@ -1948,7 +1948,7 @@ await test('清理天数设置：默认10、手动改保存后刷新仍在、1~9
   assert.match(html, /保存清理天数/);
 });
 
-await test('v1.0.21 完整网站/模板自动重布置/定时器上报/流量GB小数', async () => {
+await test('v1.0.22 完整网站/模板自动重布置/定时器上报/流量GB小数', async () => {
   assert.equal(formatTrafficGB(0.003), '0.003 GB');
   assert.equal(formatTrafficGB(0), '0 GB');
   assert.equal(nextTaskRun(new Date('2026-12-31T00:00:00Z')).beijing, '2026-12-31 15:30');
@@ -1969,7 +1969,7 @@ await test('v1.0.21 完整网站/模板自动重布置/定时器上报/流量GB�
   const mk = await (await call(env, '/api/machines', post({ name: 'London-1', account_type: 'free' }, { cookie: c }))).json();
   const tok = mk.install_command.match(/--token (\S+)/)[1];
   await env.DB.prepare("UPDATE machines SET site_status='已布置（端口 61835）', site_url='http://x:61835/', site_port=61835, site_version=0 WHERE id=?").bind(mk.id).run();
-  let j = await (await call(env, '/api/agent/sync', post({ event:'manual', agent_version:'v1.0.21', site_version:0,
+  let j = await (await call(env, '/api/agent/sync', post({ event:'manual', agent_version:'v1.0.22', site_version:0,
     timer_enabled:true, timer_next_run:'Thu 2026-12-31 07:30 UTC', last_task_result:'跑完3项',
     task_results:[{id:'',type:'traffic_job',ok:true,result:'traffic_job done'}] },
     { authorization:`Bearer ${tok}` }))).json();
@@ -1981,10 +1981,10 @@ await test('v1.0.21 完整网站/模板自动重布置/定时器上报/流量GB�
   assert.equal(m.timer_enabled, 1); assert.equal(m.last_task_result, '跑完3项');
   assert.ok(m.next_task_beijing); assert.ok(m.recent_tasks.some((x)=>x.type==='traffic_job'&&x.status==='done'));
   // 回报 v2 后不再重复排
-  await call(env, '/api/agent/sync', post({ event:'manual', agent_version:'v1.0.21', site_version:2,
+  await call(env, '/api/agent/sync', post({ event:'manual', agent_version:'v1.0.22', site_version:2,
     task_results:[{id:cmd.id, ok:true, result:'已布置', site_status:'已布置（端口 61835）', site_port:61835, site_version:2}] },
     { authorization:`Bearer ${tok}` }));
-  j = await (await call(env, '/api/agent/sync', post({ event:'manual', agent_version:'v1.0.21', site_version:2 },
+  j = await (await call(env, '/api/agent/sync', post({ event:'manual', agent_version:'v1.0.22', site_version:2 },
     { authorization:`Bearer ${tok}` }))).json();
   assert.ok(!j.commands.some((x)=>x.type==='site_deploy'), 'v2 后不重复布置');
 });
