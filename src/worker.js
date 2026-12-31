@@ -1,7 +1,7 @@
 // Oracle实例闲置管家 — Cloudflare Worker 骨架
 // 未部署。部署时 Alex 自己设置 PANEL_PASSWORD 密钥和 D1 database_id，仓库里没有真实域名和密钥。
 import {
-  speedProfile, clampSpeedCap, trafficProgress, clampDailyCap,
+  speedProfile, clampSpeedCap, trafficProgress, trafficPlan, clampDailyCap,
   syncAllowed, beijingString, SITE_TEMPLATES, MACHINE_SWITCHES,
   DEFAULT_APP_NAME, validateAppName,
   QUOTA_CAPS, normalizeDensity, normalizeCountMode, clampManualCount,
@@ -225,12 +225,12 @@ function machineView(m) {
     geo: geoView(m), geo_country: m.geo_country || '',
     geo_checked_at: m.geo_checked_at || '',
     region_key: regionKeyOf({ ...m, geo: geoView(m) }),
-    recent_tasks: m.recent_tasks || [],
+    recent_tasks: (m.recent_tasks || []).map(t => ({ ...t, detail: cleanSiteStatus(t.detail || '') })),
     site_url: siteUrlView(m), site_port: m.site_port ?? null, site_domain: m.site_domain || '',
     agent_version: m.agent_version || '', tunnel_hostname: m.tunnel_hostname || '',
     site_version: Number(m.site_version) || 0,
     timer_enabled: m.timer_enabled ?? null, timer_next_run: m.timer_next_run || '',
-    timer_last_run: m.timer_last_run || '', last_task_result: m.last_task_result || '',
+    timer_last_run: m.timer_last_run || '', last_task_result: cleanSiteStatus(m.last_task_result || ''),
     last_checkin_at: m.last_checkin_at || '',
     checkin_interval_minutes: m.checkin_interval_minutes ?? null,
     next_task_beijing: nextTaskRun().beijing,
@@ -245,6 +245,7 @@ function machineView(m) {
     speed_label: profile.label,
     speed_cap_mbps: clampSpeedCap(m.account_type, m.arch || 'AMD', m.speed_cap_mbps),
     progress: trafficProgress({ machineId: m.id, monthOutGB: m.month_out_gb }),
+    traffic_plan: trafficPlan({ machineId: m.id, monthOutGB: m.month_out_gb }),
   };
 }
 
@@ -375,7 +376,7 @@ async function healQueuedDeploy(env, m, url, monitorOn) {
     try { tunnel = await provisionTunnel({ ...tc, machine: m, port });
       await env.DB.prepare('UPDATE machines SET tunnel_id=?, tunnel_hostname=?, tunnel_dns_id=?, site_port=? WHERE id=?')
         .bind(tunnel.tunnelId, tunnel.hostname, tunnel.dnsId, port, m.id).run();
-    } catch (e) { note = '隧道建立失败（' + String(e.message || e).slice(0, 80) + '），已走端口模式'; }
+    } catch (e) { note = '隧道建立失败（' + String(e.message || e).slice(0, 300) + '），已走端口模式'; }
   }
   await env.DB.prepare('INSERT INTO tasks(id, machine_id, type, payload, created_at, updated_at) VALUES(?,?,?,?,?,?)')
     .bind(uid(), m.id, 'site_deploy', JSON.stringify({
@@ -480,7 +481,7 @@ export default {
             numOrNull(b.site_version), checkinIp || null, m.id).run();
       }
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.26',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.27',
         config: {
           site_enabled: !!fresh.site_enabled, dev_enabled: !!fresh.dev_enabled,
           traffic_enabled: !!fresh.traffic_enabled, monitor_enabled: !!fresh.monitor_enabled,
@@ -488,6 +489,7 @@ export default {
           defer_nonurgent: quota.defer_nonurgent, pace_tier: quota.pace_tier,
           max_syncs_per_day: quota.max_syncs_per_machine_per_day,
           checkin_minutes: quota.checkin_minutes,
+          traffic_plan: trafficPlan({ machineId: fresh.id, monthOutGB: fresh.month_out_gb }),
           recheck_country: !!fresh.country_recheck_pending,
         },
       });
@@ -604,7 +606,7 @@ export default {
         const reportedVer = sanitizeOsText(b.agent_version, 20) || cur.agent_version || '';
         if (quota.monitor_on && cur.site_enabled
           && String(cur.site_status || '').includes('未启动服务')
-          && reportedVer !== 'v1.0.26') {
+          && reportedVer !== 'v1.0.27') {
           const existing = await env.DB.prepare(
             "SELECT id FROM tasks WHERE machine_id=? AND type='site_deploy' AND status IN ('pending','dispatched') LIMIT 1"
           ).bind(m.id).first();
@@ -647,7 +649,7 @@ export default {
               try { tunnel3 = await provisionTunnel({ ...tc3, machine: cur3, port: port3 });
                 await env.DB.prepare('UPDATE machines SET tunnel_id=?, tunnel_hostname=?, tunnel_dns_id=?, site_port=? WHERE id=?')
                   .bind(tunnel3.tunnelId, tunnel3.hostname, tunnel3.dnsId, port3, m.id).run();
-              } catch (e) { note3 = '隧道建立失败（' + String(e.message || e).slice(0, 80) + '），已走端口模式'; }
+              } catch (e) { note3 = '隧道建立失败（' + String(e.message || e).slice(0, 300) + '），已走端口模式'; }
             }
             await env.DB.prepare('INSERT INTO tasks(id, machine_id, type, payload, created_at, updated_at) VALUES(?,?,?,?,?,?)')
               .bind(uid(), m.id, 'site_deploy', JSON.stringify({
@@ -673,7 +675,7 @@ export default {
             try { tunnel2 = await provisionTunnel({ ...tc2, machine: cur2, port: port2 });
               await env.DB.prepare('UPDATE machines SET tunnel_id=?, tunnel_hostname=?, tunnel_dns_id=?, site_port=? WHERE id=?')
                 .bind(tunnel2.tunnelId, tunnel2.hostname, tunnel2.dnsId, port2, m.id).run();
-            } catch (e) { note2 = '隧道重建失败（' + String(e.message || e).slice(0, 80) + '），已走端口模式'; }
+            } catch (e) { note2 = '隧道重建失败（' + String(e.message || e).slice(0, 300) + '），已走端口模式'; }
           }
           const existing2 = await env.DB.prepare(
             "SELECT id FROM tasks WHERE machine_id=? AND type='site_deploy' AND status IN ('pending','dispatched') LIMIT 1").bind(m.id).first();
@@ -691,7 +693,7 @@ export default {
       const commands = await dispatchCommands(env, m, quota.monitor_on);
       const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.26',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.27',
         config: {
           timezone: normalizeTimezone(fresh.timezone),
           timer_calendar: timerCalendarLines(fresh.timezone),
@@ -702,6 +704,7 @@ export default {
           defer_nonurgent: quota.defer_nonurgent, pace_tier: quota.pace_tier,
           max_syncs_per_day: quota.max_syncs_per_machine_per_day,
           checkin_minutes: quota.checkin_minutes,
+          traffic_plan: trafficPlan({ machineId: fresh.id, monthOutGB: fresh.month_out_gb }),
           recheck_country: !!fresh.country_recheck_pending,
           language: resolveLanguage({ languageCode: fresh.language_code,
             countryMatch: resolveCountry({ countryMode: fresh.country_mode,
@@ -753,7 +756,7 @@ export default {
       const regions = groupMachinesByRegion(views, regionOrder)
         .map((g) => ({ key: g.key, provider: g.provider, name: g.name, name_en: g.name_en, code: g.code, country: g.country,
           machine_ids: g.machines.map((x) => x.id) }));
-      return json({ version: 'v1.0.26', app_name: await appName(env), machines: views, regions,
+      return json({ version: 'v1.0.27', app_name: await appName(env), machines: views, regions,
         region_order: regionOrder, quota: await quotaState(env),
         tunnel_auto: await (async () => { const tc = await tunnelConfig(env, url.hostname);
           const s = await allSettings(env);
@@ -779,7 +782,7 @@ export default {
     if (path === '/api/regions/order' && req.method === 'POST') {
       const b = await req.json().catch(() => ({}));
       const order = Array.isArray(b.order)
-        ? [...new Set(b.order.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim().slice(0, 80)))]
+        ? [...new Set(b.order.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim().slice(0, 300)))]
         : [];
       for (let i = 0; i < order.length; i++) {
         await env.DB.prepare(`INSERT INTO regions(region_key, sort_order) VALUES(?,?)
@@ -979,7 +982,7 @@ export default {
           tunnel = await provisionTunnel({ ...tc, machine: dm, port });
           await env.DB.prepare('UPDATE machines SET tunnel_id=?, tunnel_hostname=?, tunnel_dns_id=?, site_port=? WHERE id=?')
             .bind(tunnel.tunnelId, tunnel.hostname, tunnel.dnsId, port, deploy[1]).run();
-        } catch (e) { tunnelNote = '隧道建立失败（' + String(e.message || e).slice(0, 100) + '），已改走端口模式，需在甲骨文安全列表放行端口'; }
+        } catch (e) { tunnelNote = '隧道建立失败（' + String(e.message || e).slice(0, 300) + '），已改走端口模式，需在甲骨文安全列表放行端口'; }
       } else {
         tunnelNote = '隧道令牌还没自动拿到（部署密钥未写入），已走端口模式，需在甲骨文安全列表放行端口';
       }

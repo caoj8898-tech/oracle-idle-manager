@@ -40,7 +40,9 @@ export function panelHtml() {
   @media (max-width:480px){h1{font-size:24px}}
   .card{background:var(--card);border-radius:16px;padding:16px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
   .card h2{font-size:18px;margin:0 0 2px} .badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;background:var(--line);color:var(--muted);margin-right:6px}
-  .row{display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-top:1px solid var(--line);font-size:15px}
+  .row{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:9px 0;border-top:1px solid var(--line);font-size:15px}
+  .row>*{min-width:0} .row>span:last-child{overflow-wrap:anywhere;word-break:break-word;text-align:right;line-height:1.5}
+  .row>span:first-child{flex:none}
   .row:first-of-type{border-top:none} .muted{color:var(--muted);font-size:13px}
   .bar{height:8px;border-radius:999px;background:var(--line);overflow:hidden;margin:6px 0}
   .bar i{display:block;height:100%;background:var(--green);border-radius:999px}
@@ -259,7 +261,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.26</footer>
+<footer>Oracle实例闲置管家 v1.0.27</footer>
 <div class="modal-mask" id="delete-mask"><div class="modal" role="alertdialog" aria-modal="true">
   <h3>删除这台机器？</h3>
   <div class="muted" id="delete-text"></div>
@@ -499,7 +501,10 @@ function detailHtml(m){
    '<div class="row"><span>今日出站 / 入站</span><span>'+fmtTraffic(m.today_up_gb)+' / '+fmtTraffic(m.today_down_gb)+'</span></div>'+
    '<div style="margin-top:10px"><b style="font-size:21px">'+fmtTraffic(p.usedGB)+'</b> <span class="muted">/ 本月目标 '+p.targetGB+' GB（UTC 自然月，北京时间每月 1 日 08:00 重置）</span></div>'+
   '<div class="bar"><i style="width:'+p.percent+'%"></i></div>'+
-  '<div class="muted">已用 '+p.percent+'% · 还差 '+p.remainGB+' GB · '+esc(p.status)+' · 接近上限自动停大任务</div></section>'+
+  '<div class="muted">已用 '+p.percent+'% · 还差 '+p.remainGB+' GB · '+esc(p.status)+' · 接近上限自动停大任务</div>'+
+  (m.traffic_plan?('<div class="row"><span>5天节点（第'+m.traffic_plan.segment.fromDay+'~'+m.traffic_plan.segment.toDay+'天）</span><span>计划累计 '+m.traffic_plan.plannedToTodayGB+' GB · 实际 '+m.traffic_plan.usedGB+' GB · '+(m.traffic_plan.deviationGB<0?'少跑 '+Math.abs(m.traffic_plan.deviationGB)+' GB，后面多跑':'多跑 '+m.traffic_plan.deviationGB+' GB，后面少跑')+'</span></div>'+
+  '<div class="row"><span>今日计划（'+esc(m.traffic_plan.todayKind)+'）</span><span>约 '+m.traffic_plan.todayBudgetGB+' GB · 日均基准 '+m.traffic_plan.baseDailyGB+' GB · 随机因子 ×'+m.traffic_plan.todayFactor+' · 启动约 UTC '+esc(m.traffic_plan.randomStartUtc)+' · 约 '+m.traffic_plan.randomDurationMin+' 分钟 · 限速约 '+m.traffic_plan.randomSpeedMbps+' Mbps</span></div>'+
+  '<p class="muted">月目标分到全月，每5天统计校准：剩余目标÷剩余天数重算日均；单日量对数正态随机（安静日/爆发日），启动/时长/速度都随机，无固定规律。真实任务流量为准，不刷假流量，达上限停大任务。</p>'):'')+'</section>'+
 
   '<section class="card" style="margin-top:14px"><h2>任务</h2>'+
   '<div class="row"><span>当前任务</span><span>'+esc(m.current_task||'无')+'</span></div>'+
@@ -810,7 +815,7 @@ $('#manual-count-save').onclick=async()=>{
 // 弹出层打开/排序拖动/横滑时不触发。松开后查 /api/machines 版本号，
 // 有新版整页加载新版（不用退出重进），无新版只刷新数据。
 // 桌面手动刷新走同一逻辑；版本变化时顶部胶囊提示约 2.5 秒。
-const PANEL_VERSION='v1.0.26';
+const PANEL_VERSION='v1.0.27';
 var ptrEl=document.getElementById('ptr'),ptrTxt=document.getElementById('ptrTxt');
 
 // 左边缘右滑返回（照 vps-panel-cf）：详情/设置页 1:1 跟手、首页视差

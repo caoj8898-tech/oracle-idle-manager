@@ -64,6 +64,88 @@ export function dailyPlanGB(machineId, year, month) {
   return weights.map((w) => Math.round((target * w / sum) * 10) / 10);
 }
 
+
+// ---- 流量总体规划（Alex 2026-12-31）：月目标分到全月，每 5 天统计校准 ----
+// 前面跑少了后面多跑、前面跑多了后面少跑：每个 5 天节点用
+// 「剩余目标 / 剩余天数」重算日均基准。但单日量绝不规律：
+// 对数正态随机因子 0.3~2.2（安静日低、爆发日高），启动时刻/时长/速度
+// 也随机（UTC 白天窗口内）。月末收敛到目标、绝不超月上限。
+function seededNormal(seedStr) { // Box-Muller，种子确定性（同机同日稳定，跨日跨机无规律）
+  const u1 = Math.max(1e-9, hashSeed(seedStr + ':a'));
+  const u2 = hashSeed(seedStr + ':b');
+  return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+}
+export function dailyTrafficFactor(machineId, ym, day) {
+  const r = hashSeed(`${machineId}:${ym}:${day}:kind`);
+  let f = Math.exp(seededNormal(`${machineId}:${ym}:${day}`) * 0.55 - 0.15);
+  if (r < 0.12) f = 0.3 + hashSeed(`${machineId}:${ym}:${day}:q`) * 0.15;       // 安静日
+  else if (r > 0.88) f = 1.8 + hashSeed(`${machineId}:${ym}:${day}:b`) * 0.4; // 爆发日
+  return Math.round(Math.min(2.2, Math.max(0.3, f)) * 1000) / 1000;
+}
+export function trafficPlan({ machineId, monthOutGB = 0, now = new Date(), targetGB = null }) {
+  const utc = utcMonthParts(now);
+  const ym = utcMonthKey(now);
+  const target = targetGB ?? monthlyTargetGB(machineId, ym);
+  const daysInMonth = new Date(Date.UTC(utc.year, utc.month, 0)).getUTCDate();
+  const used = Math.max(0, Number(monthOutGB) || 0);
+  const remain = Math.max(0, target - used);
+  const remainDays = Math.max(1, daysInMonth - utc.day + 1);
+  const baseDaily = remain / remainDays; // 5 天节点校准后的日均基准
+  const segStart = Math.floor((utc.day - 1) / 5) * 5 + 1;
+  const segEnd = Math.min(daysInMonth, segStart + 4);
+  // 本 5 天段计划累计（按原日计划权重）vs 实际，偏差决定后续加减。
+  const plan = dailyPlanGB(machineId, utc.year, utc.month);
+  const plannedToSegEnd = plan.slice(0, segEnd).reduce((a, b) => a + b, 0);
+  const plannedToToday = plan.slice(0, utc.day).reduce((a, b) => a + b, 0);
+  const factor = dailyTrafficFactor(machineId, ym, utc.day);
+  const todayBudget = used >= target ? 0
+    : Math.round(Math.min(remain, baseDaily * factor) * 10) / 10;
+  // 随机启动/时长/速度：UTC 白天窗口内，无固定规律。
+  const r1 = hashSeed(`${machineId}:${ym}:${utc.day}:start`);
+  const r2 = hashSeed(`${machineId}:${ym}:${utc.day}:dur`);
+  const r3 = hashSeed(`${machineId}:${ym}:${utc.day}:spd`);
+  const startMinUtc = 7 * 60 + 30 + Math.floor(r1 * 12 * 60); // 07:30~19:30 UTC
+  const checkpoints = [];
+  for (let s = 1; s <= daysInMonth; s += 5) {
+    const e = Math.min(daysInMonth, s + 4);
+    checkpoints.push({ fromDay: s, toDay: e,
+      plannedCumulativeGB: Math.round(plan.slice(0, e).reduce((a, b) => a + b, 0) * 10) / 10,
+      isCurrent: utc.day >= s && utc.day <= e, isPast: utc.day > e });
+  }
+  return {
+    utcMonth: ym, targetGB: target, usedGB: Math.round(used * 1000) / 1000,
+    remainGB: Math.round(remain * 10) / 10, daysInMonth, todayDay: utc.day,
+    segment: { fromDay: segStart, toDay: segEnd },
+    plannedToTodayGB: Math.round(plannedToToday * 10) / 10,
+    plannedToSegmentEndGB: Math.round(plannedToSegEnd * 10) / 10,
+    deviationGB: Math.round((used - plannedToToday) * 10) / 10, // 负=跑少了，后面多跑
+    baseDailyGB: Math.round(baseDaily * 10) / 10,
+    todayFactor: factor, todayBudgetGB: todayBudget,
+    todayKind: factor <= 0.45 ? '安静日' : factor >= 1.8 ? '爆发日' : '常规日',
+    randomStartUtc: `${String(Math.floor(startMinUtc / 60)).padStart(2, '0')}:${String(startMinUtc % 60).padStart(2, '0')}`,
+    randomDurationMin: Math.round(20 + r2 * 130),
+    randomSpeedMbps: Math.round((15 + r3 * 25) * 10) / 10, // 15~40Mbps，留网站余量
+    checkpoints,
+    note: used >= target ? '已达月目标，停大任务'
+      : used < plannedToToday ? '前面跑少了，后面按剩余目标自动多跑'
+      : '前面跑多了，后面按剩余目标自动少跑',
+  };
+}
+// 模拟整月执行规划器（每天按预算跑、5 天节点校准），验证收敛与不规律。
+export function simulateTrafficMonth(machineId, year, month, efficiency = 1) {
+  const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  let used = 0; const daily = [];
+  for (let d = 1; d <= days; d++) {
+    const plan = trafficPlan({ machineId, monthOutGB: used,
+      now: new Date(Date.UTC(year, month - 1, d, 12)) });
+    const run = Math.min(plan.todayBudgetGB * efficiency,
+      Math.max(0, plan.targetGB - used));
+    daily.push(Math.round(run * 10) / 10); used += run;
+  }
+  return { daily, totalGB: Math.round(used * 10) / 10,
+    targetGB: monthlyTargetGB(machineId, `${year}-${String(month).padStart(2, '0')}`) };
+}
+
 // ---- 时间固定 UTC，不做时区分组/选择（Alex 2026-12-21）----
 // 甲骨文各区域官方计量统一按 UTC，任务节奏也固定按 UTC 白天跑，
 // 不按区域细分、不提供时区选择。旧客户端/旧数据传来任何 timezone

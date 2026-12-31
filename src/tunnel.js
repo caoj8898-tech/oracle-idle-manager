@@ -24,7 +24,8 @@ async function cf(token, path, opt = {}) {
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok || j.success === false) {
-    const msg = j?.errors?.[0]?.message || `Cloudflare 接口返回 ${r.status}`;
+    const errs = (j?.errors || []).map(x => `${x.message || '未知错误'}${x.code ? '（代码 ' + x.code + '）' : ''}`).join('；');
+    const msg = `Cloudflare 接口 ${r.status}：${errs || '无错误详情'}（${path.split('?')[0]}）`;
     const e = new Error(msg); e.status = r.status; e.code = j?.errors?.[0]?.code; throw e;
   }
   return j.result;
@@ -53,6 +54,8 @@ export async function testTunnelConnection(token, domain) {
   const z = await resolveZone(token, domain);
   // 列一次隧道验证 Account.Cloudflare Tunnel 权限。
   await cf(token, `/accounts/${z.accountId}/cfd_tunnel?per_page=1&is_deleted=false`);
+  // 再验 DNS 读权限：布置时要建子域名，缺权限现在就报准确错误，不等布置才失败。
+  await cf(token, `/zones/${z.zoneId}/dns_records?per_page=1`);
   return z;
 }
 

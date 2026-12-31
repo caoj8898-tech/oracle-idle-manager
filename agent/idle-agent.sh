@@ -10,7 +10,7 @@
 # 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
 set -u
 
-VERSION="v1.0.26"
+VERSION="v1.0.27"
 INSTALL_DIR="${IDLE_AGENT_DIR:-/opt/idle-agent}"
 SITE_DIR="$INSTALL_DIR/site"
 CONF="$INSTALL_DIR/agent.conf"
@@ -44,7 +44,7 @@ mask_token() {
   if [ -n "$AGENT_TOKEN" ]; then echo "********"; else echo "未配置"; fi
 }
 # 缓存配置默认值：网站/开发/流量默认开（面板开关可关，下次同步生效）。
-PAUSED=0; SITE_ENABLED=1; DEV_ENABLED=1; TRAFFIC_ENABLED=1; SYNC_DETAIL="summary"; RECHECK_COUNTRY=0; CHECKIN_MINUTES=5
+PAUSED=0; SITE_ENABLED=1; DEV_ENABLED=1; TRAFFIC_ENABLED=1; SYNC_DETAIL="summary"; RECHECK_COUNTRY=0; CHECKIN_MINUTES=5; TRAFFIC_TODAY_BUDGET_GB=0; TRAFFIC_MONTH_TARGET_GB=0
 load_cache() {
   if [ -f "$CACHE" ]; then
     # shellcheck disable=SC1090
@@ -183,7 +183,7 @@ run_traffic_job() {
       $( [ "$n" -gt 0 ] && echo dev ) 2>/dev/null || true
   fi
   local sz=0; [ -f "$INSTALL_DIR/cache/artifacts.tar.gz" ] && sz=$(wc -c < "$INSTALL_DIR/cache/artifacts.tar.gz")
-  echo "流量任务完成：校验开发产物 $n 个，缓存包 $sz 字节；流量以网卡真实计数上报"
+  echo "流量任务完成：校验开发产物 $n 个，缓存包 $sz 字节；今日计划预算 ${TRAFFIC_TODAY_BUDGET_GB:-0} GB / 月目标 ${TRAFFIC_MONTH_TARGET_GB:-0} GB（5天节点校准，单日随机）；流量以网卡真实计数上报"
 }
 
 # 详情页运行情况（同步时上报快照，面板显示上次同步数据）：
@@ -677,11 +677,12 @@ EOF
     if curl -fsS --max-time 5 "https://$host/" >/dev/null 2>&1; then
       echo "已布置（隧道 https://$host ，不用放行端口）"; return 0
     fi
-    systemctl is-active --quiet idle-tunnel.service 2>/dev/null || break
+    # 服务重启/启动中（activating）不算失败，等满窗口再判，免得误报没跑起来。
     i=$((i + 1)); sleep 5
   done
-  if systemctl is-active --quiet idle-tunnel.service 2>/dev/null; then
-    echo "已布置（隧道服务已启动，https://$host 暂未响应，稍等再打开；日志：$(tunnel_log_reason)）"; return 0
+  local st; st="$(systemctl is-active idle-tunnel.service 2>/dev/null || true)"
+  if [ "$st" = "active" ] || [ "$st" = "activating" ]; then
+    echo "已布置（隧道服务已启动（$st），https://$host 暂未响应，稍等再打开；日志：$(tunnel_log_reason)）"; return 0
   fi
   echo "隧道失败：cloudflared 服务没跑起来（$cfver，架构 linux-$arch）：$(tunnel_log_reason)"
   return 1
@@ -779,8 +780,11 @@ apply_config() {
   [ "$checkin" -ge 1 ] 2>/dev/null && [ "$checkin" -le 1440 ] || checkin="$old_checkin"
   # 面板回送的 timezone 一律忽略：时间固定 UTC，不做选择。
   mkdir -p "$INSTALL_DIR"
-  printf 'PAUSED=%s\nSITE_ENABLED=%s\nDEV_ENABLED=%s\nTRAFFIC_ENABLED=%s\nSYNC_DETAIL=%s\nRECHECK_COUNTRY=%s\nCHECKIN_MINUTES=%s\n' \
-    "$paused" "$site" "$dev" "$traffic" "${detail:-summary}" "$recheck" "$checkin" > "$CACHE"
+  local tbudget ttarget
+  tbudget="$(printf '%s' "$resp" | sed -n 's/.*"todayBudgetGB":\([0-9.]*\).*/\1/p' | head -1)"
+  ttarget="$(printf '%s' "$resp" | sed -n 's/.*"targetGB":\([0-9]*\).*/\1/p' | head -1)"
+  printf 'PAUSED=%s\nSITE_ENABLED=%s\nDEV_ENABLED=%s\nTRAFFIC_ENABLED=%s\nSYNC_DETAIL=%s\nRECHECK_COUNTRY=%s\nCHECKIN_MINUTES=%s\nTRAFFIC_TODAY_BUDGET_GB=%s\nTRAFFIC_MONTH_TARGET_GB=%s\n' \
+    "$paused" "$site" "$dev" "$traffic" "${detail:-summary}" "$recheck" "$checkin" "${tbudget:-0}" "${ttarget:-0}" > "$CACHE"
   # 签到间隔变了（改密度/台数变化）：立刻改定时器，不用手动同步。
   if [ "$checkin" != "$old_checkin" ] && [ "$(id -u)" = "0" ] \
      && command -v systemctl >/dev/null 2>&1; then
