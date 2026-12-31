@@ -156,10 +156,30 @@ function validSiteUrl(v) {
     return validSiteHost(u.hostname) ? s : '';
   } catch { return ''; }
 }
+// 状态清洗：旧版 iptables 输出（ACCEPT tcp opt ...）曾混进状态开头，
+// 展示/落库前一律从真正的中文状态起截，隧道失败原因完整保留（500 字）。
+function cleanSiteStatus(v) {
+  let t = sanitizeOsText(v, 500);
+  const i = t.search(/已布置|布置失败|布置排队中|隧道失败|隧道已自动清理|未布置/);
+  if (i > 0) t = t.slice(i);
+  return t;
+}
+function portFallbackUrl(m) {
+  const ip = cleanIp(m.public_ip); const port = Number(m.site_port);
+  if (!ip || !Number.isInteger(port) || port < 1 || port > 65535) return '';
+  return 'http://' + (ip.includes(':') ? '[' + ip + ']' : ip) + (port === 80 ? '/' : ':' + port + '/');
+}
 function siteUrlView(m) {
-  return validSiteUrl(m.site_url)
+  const status = cleanSiteStatus(m.site_status);
+  const tunnelFailed = status.includes('隧道失败');
+  const stored = validSiteUrl(m.site_url);
+  // 隧道失败时绝不给隧道 https 地址：回退公网 IP:端口（面板已知 IP）。
+  if (tunnelFailed) return (stored && !stored.includes(String(m.tunnel_hostname || '\0').toLowerCase()) ? stored : '')
+    || portFallbackUrl(m);
+  return stored
     || (validSiteHost(m.tunnel_hostname) ? 'https://' + String(m.tunnel_hostname).trim().toLowerCase() + '/' : '')
-    || (validSiteHost(m.site_domain) ? 'https://' + String(m.site_domain).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '') + '/' : '');
+    || (validSiteHost(m.site_domain) ? 'https://' + String(m.site_domain).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '') + '/' : '')
+    || portFallbackUrl(m);
 }
 
 function enrichCountry(m) {
@@ -177,7 +197,8 @@ function machineView(m) {
     lastSyncAt: [m.last_sync_at, m.last_checkin_at].filter(Boolean).sort().pop() || null,
   });
   return {
-    ...m, agent_token_hash: undefined, last_public_ip_hash: undefined,
+    ...m, agent_token_hash: undefined, last_public_ip_hash: undefined, public_ip: undefined,
+    site_status: cleanSiteStatus(m.site_status),
     config_pending: !!m.config_pending,
     pending_count: Number(m.pending_count) || 0,
     // 面板看到的是上次任务同步时的快照，不假装实时。
@@ -305,28 +326,32 @@ for (const r of Array.isArray(results) ? results.slice(0, 20) : []) {
   if (!r.id) { // 本地定时任务结果（无面板任务 id）：落一条记录供详情显示
     const lt = ['site_check','dev_build','traffic_job'].includes(r.type) ? r.type : null;
     if (lt) await env.DB.prepare('INSERT INTO tasks(id, machine_id, type, status, result, created_at, updated_at) VALUES(?,?,?,?,?,?,?)')
-      .bind(uid(), m.id, lt, r.ok ? 'done' : 'failed', String(r.result || '').slice(0, 500), nowIso(), nowIso()).run();
+      .bind(uid(), m.id, lt, r.ok ? 'done' : 'failed', String(r.result || '').slice(0, 800), nowIso(), nowIso()).run();
     continue;
   }
   const task = await env.DB.prepare('SELECT type FROM tasks WHERE id=? AND machine_id=?')
     .bind(String(r.id), m.id).first();
   if (!task) continue;
   await env.DB.prepare('UPDATE tasks SET status=?, result=?, updated_at=? WHERE id=? AND machine_id=?')
-    .bind(r.ok ? 'done' : 'failed', String(r.result || '').slice(0, 500), nowIso(), String(r.id), m.id).run();
+    .bind(r.ok ? 'done' : 'failed', String(r.result || '').slice(0, 800), nowIso(), String(r.id), m.id).run();
   if (task.type === 'site_deploy') {
-    const reported = sanitizeOsText(r.site_status, 120);
+    const reported = cleanSiteStatus(r.site_status);
     const status = reported || (r.ok ? '已布置'
       : '布置失败：' + (sanitizeOsText(r.result, 80) || '小管家未说明原因'));
     const portNum = Number(r.site_port);
     const sitePort = Number.isInteger(portNum) && portNum > 0 && portNum < 65536 ? portNum : null;
+    const tunnelFailed = status.includes('隧道失败');
     let siteUrl = validSiteUrl(r.site_url);
-    if (r.ok && m.tunnel_id && validSiteHost(m.tunnel_hostname) && !status.includes('隧道失败')) siteUrl = 'https://' + String(m.tunnel_hostname).trim().toLowerCase() + '/';
+    if (r.ok && m.tunnel_id && validSiteHost(m.tunnel_hostname) && !tunnelFailed) siteUrl = 'https://' + String(m.tunnel_hostname).trim().toLowerCase() + '/';
     const domain = String(m.site_domain || '').trim().replace(/^https?:\/\//, '').replace(/\/$/, '');
-    if (validSiteHost(domain)) siteUrl = 'https://' + domain.toLowerCase() + '/';
-    if (!siteUrl && !validSiteUrl(m.site_url) && sitePort) { const ip = cleanIp(req.headers.get('cf-connecting-ip'));
-      if (ip) siteUrl = 'http://' + ip + (sitePort === 80 ? '/' : ':' + sitePort + '/'); }
-    await env.DB.prepare('UPDATE machines SET site_status=?, site_url=COALESCE(NULLIF(?,\'\'),site_url), site_port=COALESCE(?,site_port), site_version=COALESCE(?,site_version) WHERE id=?')
-      .bind(status, r.ok ? siteUrl : '', r.ok ? sitePort : null, r.ok && Number(r.site_version) ? Number(r.site_version) : null, m.id).run();
+    if (!tunnelFailed && validSiteHost(domain)) siteUrl = 'https://' + domain.toLowerCase() + '/';
+    // 隧道失败/无入口：用面板已知的公网 IP（这次请求头或上次记录）拼端口入口，
+    // 不受旧 site_url 影响，坏/隧道地址一律被回退地址覆盖。
+    const knownIp = cleanIp(req.headers.get('cf-connecting-ip')) || cleanIp(m.public_ip);
+    if (r.ok && sitePort && (tunnelFailed || !siteUrl) && knownIp)
+      siteUrl = 'http://' + (knownIp.includes(':') ? '[' + knownIp + ']' : knownIp) + (sitePort === 80 ? '/' : ':' + sitePort + '/');
+    await env.DB.prepare('UPDATE machines SET site_status=?, site_url=COALESCE(NULLIF(?,\'\'),site_url), site_port=COALESCE(?,site_port), site_version=COALESCE(?,site_version), public_ip=COALESCE(?,public_ip) WHERE id=?')
+      .bind(status, r.ok ? siteUrl : '', r.ok ? sitePort : null, r.ok && Number(r.site_version) ? Number(r.site_version) : null, knownIp || null, m.id).run();
     m.site_status = status;
     // 小管家实际端口和隧道转发目标不一致时，面板顺手改隧道配置。
     if (r.ok && m.tunnel_id && sitePort && sitePort !== Number(m.site_port)) {
@@ -443,18 +468,19 @@ export default {
       const lastCheckinMs = fresh.last_checkin_at
         ? Date.parse(String(fresh.last_checkin_at).replace(' ', 'T') + '+08:00') : 0;
       const staleRecord = !Number.isFinite(lastCheckinMs) || Date.now() - lastCheckinMs > 30 * 60e3;
-      if (commands.length || fresh.config_pending || staleRecord
+      const checkinIp = cleanIp(req.headers.get('cf-connecting-ip'));
+      if (commands.length || fresh.config_pending || staleRecord || (checkinIp && checkinIp !== fresh.public_ip)
         || (reportedVer && reportedVer !== fresh.agent_version)
         || Number(fresh.checkin_interval_minutes) !== quota.checkin_minutes) {
         await env.DB.prepare(`UPDATE machines SET last_checkin_at=?,
           checkin_interval_minutes=?, agent_version=COALESCE(NULLIF(?,''),agent_version),
-          site_version=COALESCE(?,site_version),
+          site_version=COALESCE(?,site_version), public_ip=COALESCE(?,public_ip),
           config_pending=0, pending_since=NULL WHERE id=?`)
           .bind(beijingString(), quota.checkin_minutes, reportedVer,
-            numOrNull(b.site_version), m.id).run();
+            numOrNull(b.site_version), checkinIp || null, m.id).run();
       }
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.25',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.26',
         config: {
           site_enabled: !!fresh.site_enabled, dev_enabled: !!fresh.dev_enabled,
           traffic_enabled: !!fresh.traffic_enabled, monitor_enabled: !!fresh.monitor_enabled,
@@ -549,7 +575,7 @@ export default {
         geo_checked_at=COALESCE(?,geo_checked_at), agent_version=COALESCE(NULLIF(?,''),agent_version),
         site_version=COALESCE(?,site_version), timer_enabled=COALESCE(?,timer_enabled),
         timer_next_run=COALESCE(NULLIF(?,''),timer_next_run), timer_last_run=COALESCE(NULLIF(?,''),timer_last_run),
-        last_task_result=COALESCE(NULLIF(?,''),last_task_result),
+        last_task_result=COALESCE(NULLIF(?,''),last_task_result), public_ip=COALESCE(?,public_ip),
         last_sync_at=?, last_sync_event=?, syncs_today=?, syncs_day=?,
         config_pending=0, pending_since=NULL WHERE id=?`)
         .bind(arch, b.cpu_cores ?? m.cpu_cores, b.ram_mb ?? m.ram_mb,
@@ -565,7 +591,7 @@ export default {
           geo ? beijingString() : null, sanitizeOsText(b.agent_version, 20),
           numOrNull(b.site_version), typeof b.timer_enabled === 'boolean' ? (b.timer_enabled ? 1 : 0) : null,
           sanitizeOsText(b.timer_next_run, 80), sanitizeOsText(b.timer_last_run, 80),
-          sanitizeOsText(b.last_task_result, 200),
+          sanitizeOsText(b.last_task_result, 200), geoIp || null,
           beijingString(), syncEvent,
           syncsToday + 1, day, m.id).run();
       const quota = await quotaState(env);
@@ -578,7 +604,7 @@ export default {
         const reportedVer = sanitizeOsText(b.agent_version, 20) || cur.agent_version || '';
         if (quota.monitor_on && cur.site_enabled
           && String(cur.site_status || '').includes('未启动服务')
-          && reportedVer !== 'v1.0.25') {
+          && reportedVer !== 'v1.0.26') {
           const existing = await env.DB.prepare(
             "SELECT id FROM tasks WHERE machine_id=? AND type='site_deploy' AND status IN ('pending','dispatched') LIMIT 1"
           ).bind(m.id).first();
@@ -665,7 +691,7 @@ export default {
       const commands = await dispatchCommands(env, m, quota.monitor_on);
       const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.25',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.26',
         config: {
           timezone: normalizeTimezone(fresh.timezone),
           timer_calendar: timerCalendarLines(fresh.timezone),
@@ -727,7 +753,7 @@ export default {
       const regions = groupMachinesByRegion(views, regionOrder)
         .map((g) => ({ key: g.key, provider: g.provider, name: g.name, name_en: g.name_en, code: g.code, country: g.country,
           machine_ids: g.machines.map((x) => x.id) }));
-      return json({ version: 'v1.0.25', app_name: await appName(env), machines: views, regions,
+      return json({ version: 'v1.0.26', app_name: await appName(env), machines: views, regions,
         region_order: regionOrder, quota: await quotaState(env),
         tunnel_auto: await (async () => { const tc = await tunnelConfig(env, url.hostname);
           const s = await allSettings(env);

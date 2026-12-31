@@ -259,7 +259,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.25</footer>
+<footer>Oracle实例闲置管家 v1.0.26</footer>
 <div class="modal-mask" id="delete-mask"><div class="modal" role="alertdialog" aria-modal="true">
   <h3>删除这台机器？</h3>
   <div class="muted" id="delete-text"></div>
@@ -512,7 +512,7 @@ function detailHtml(m){
   taskRows+'</section>'+
 
   '<section class="card" style="margin-top:14px"><h2>网站与项目</h2>'+
-  '<div class="row"><span>个人网站</span><span data-site-status>'+esc(m.site_status)+'</span></div>'+
+  '<div class="row" style="align-items:flex-start"><span style="flex:none">个人网站</span><span data-site-status style="text-align:right;word-break:break-word;white-space:normal">'+esc(m.site_status)+'</span></div>'+
   (m.tunnel_hostname?'<div class="row"><span>隧道域名</span><span>'+esc(m.tunnel_hostname)+'</span></div>':'')+
   '<div class="row"><span>模板 / 语言</span><span class="muted">'+esc(m.site_template||'未选')+' · '+esc(cm.language_label||'美式英文 en-US')+'</span></div>'+
   '<div class="row"><span>开发项目（自动分配）</span><span class="muted">'+proj+'</span></div>'+
@@ -810,7 +810,7 @@ $('#manual-count-save').onclick=async()=>{
 // 弹出层打开/排序拖动/横滑时不触发。松开后查 /api/machines 版本号，
 // 有新版整页加载新版（不用退出重进），无新版只刷新数据。
 // 桌面手动刷新走同一逻辑；版本变化时顶部胶囊提示约 2.5 秒。
-const PANEL_VERSION='v1.0.25';
+const PANEL_VERSION='v1.0.26';
 var ptrEl=document.getElementById('ptr'),ptrTxt=document.getElementById('ptrTxt');
 
 // 左边缘右滑返回（照 vps-panel-cf）：详情/设置页 1:1 跟手、首页视差

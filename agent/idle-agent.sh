@@ -10,7 +10,7 @@
 # 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
 set -u
 
-VERSION="v1.0.25"
+VERSION="v1.0.26"
 INSTALL_DIR="${IDLE_AGENT_DIR:-/opt/idle-agent}"
 SITE_DIR="$INSTALL_DIR/site"
 CONF="$INSTALL_DIR/agent.conf"
@@ -607,8 +607,8 @@ EOF
         # 本机防火墙放行这个端口（甲骨文镜像自带 iptables 拦截）；
         # 云端安全列表还要 Alex 在甲骨文控制台放行同一端口。
         if command -v iptables >/dev/null 2>&1; then
-          iptables -C INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null \
-            || iptables -I INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null || true
+          iptables -C INPUT -p tcp --dport "$port" -j ACCEPT >/dev/null 2>&1 \
+            || iptables -I INPUT -p tcp --dport "$port" -j ACCEPT >/dev/null 2>&1 || true
         fi
         SITE_PORT="$port"
         if curl -fsS --max-time 3 --retry 5 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$port/" >/dev/null 2>&1; then
@@ -631,7 +631,7 @@ tunnel_log_reason() { # 从服务日志提炼一句原因（去掉令牌/长串�
   [ -n "$log" ] || log="$(systemctl status idle-tunnel.service --no-pager -l 2>/dev/null | tail -n 20)"
   line="$(printf '%s\n' "$log" | grep -iE 'error|failed|invalid|unauthorized|permission|exec format|no such file|connection refused|timeout|dns|certificate|token' | tail -n 1)"
   [ -n "$line" ] || line="$(printf '%s\n' "$log" | grep -v '^$' | tail -n 1)"
-  printf '%s' "$line" | sed -E 's/[A-Za-z0-9+/=_-]{40,}/[已隐藏]/g' | cut -c1-160
+  printf '%s' "$line" | sed -E 's/[A-Za-z0-9+/=_-]{40,}/[已隐藏]/g' | cut -c1-300
 }
 start_tunnel() { # start_tunnel 隧道令牌 主机名 本地端口 -> 状态文字
   local token="$1" host="$2" port="$3" arch cfbin="$INSTALL_DIR/cloudflared"
@@ -728,12 +728,12 @@ for c in d.get("commands") or []:
   while IFS="$(printf '\t')" read -r id template title lang sport_pref ttoken thost tnote sseed; do
     [ -n "$id" ] || continue
     echo "执行网站布置：模板 ${template:-极简博客}，标题 ${title:-My Site}，语言 ${lang:-en-US}"
-    if status="$(SITE_SEED="${sseed:-0}" deploy_site "$template" "$title" "$lang" "$sport_pref")"; then ok=true; else ok=false; fi
+    if status="$(SITE_SEED="${sseed:-0}" deploy_site "$template" "$title" "$lang" "$sport_pref" | tail -n 1)"; then ok=true; else ok=false; fi
     local sport0; sport0="$(printf '%s' "$status" | sed -n 's/.*端口 \([0-9]*\).*/\1/p' | head -1)"
     local tunnel_ok=0
     if [ "$ok" = "true" ] && [ -n "$ttoken" ] && [ -n "$sport0" ]; then
       local tstatus
-      if tstatus="$(start_tunnel "$ttoken" "$thost" "$sport0")"; then status="$tstatus"; tunnel_ok=1
+      if tstatus="$(start_tunnel "$ttoken" "$thost" "$sport0" | tail -n 1)"; then status="$tstatus"; tunnel_ok=1
       else status="$status；$tstatus，已走端口模式，需在甲骨文安全列表放行端口"; fi
     elif [ -n "$tnote" ]; then status="$status；$tnote"; fi
     local sport surl; sport="$(printf '%s' "$status" | sed -n 's/.*端口 \([0-9]*\).*/\1/p' | head -1)"
