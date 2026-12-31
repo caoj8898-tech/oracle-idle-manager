@@ -9,7 +9,7 @@
 # 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
 set -u
 
-VERSION="v1.0.22"
+VERSION="v1.0.23"
 INSTALL_DIR="${IDLE_AGENT_DIR:-/opt/idle-agent}"
 SITE_DIR="$INSTALL_DIR/site"
 CONF="$INSTALL_DIR/agent.conf"
@@ -106,6 +106,7 @@ load_ip_cache() {
     CACHED_COUNTRY="$(cat "$COUNTRY_FILE" 2>/dev/null)"
   fi
   case "$CACHED_COUNTRY" in [A-Z][A-Z]) ;; *) CACHED_COUNTRY="" ;; esac
+  case "$CACHED_PUBLIC_IP" in 0.*|10.*|127.*|192.168.*|*[!0-9.]*) CACHED_PUBLIC_IP="" ;; esac
 }
 save_ip_cache() { # save_ip_cache IP 国家
   mkdir -p "$INSTALL_DIR"
@@ -611,6 +612,25 @@ EOF
     echo "已布置（隧道服务已启动，https://$host 暂未响应，稍等再打开）"; return 0; fi
   echo "隧道失败：cloudflared 服务没跑起来"; return 1
 }
+
+# 网站主机校验：域名顶级域必须是字母，或公网 IP（首段不能是 0/内网）。
+# 0.0.9.71 这类数字串不能当网址上报。
+valid_site_host() {
+  case "$1" in
+    *[!A-Za-z0-9.-]*|'') return 1 ;;
+  esac
+  if printf '%s' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
+    local a b c d; IFS=. read -r a b c d <<EOF
+$1
+EOF
+    [ "$a" -ge 1 ] && [ "$a" -le 223 ] && [ "$b" -le 255 ] && [ "$c" -le 255 ] && [ "$d" -le 255 ] \
+      && [ "$a" -ne 10 ] && [ "$a" -ne 127 ] && ! { [ "$a" -eq 172 ] && [ "$b" -ge 16 ] && [ "$b" -le 31 ]; } \
+      && ! { [ "$a" -eq 192 ] && [ "$b" -eq 168 ]; }
+    return $?
+  fi
+  printf '%s' "$1" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*\.[A-Za-z]{2,}$'
+}
+
 # 解析同步回送的 commands，逐条执行 site_deploy，结果进队列待补报
 execute_commands() { # execute_commands 响应JSON -> 有结果进队列返回0
   local resp="$1" lines
@@ -643,7 +663,8 @@ for c in d.get("commands") or []:
     elif [ -n "$tnote" ]; then status="$status；$tnote"; fi
     local sport surl; sport="$(printf '%s' "$status" | sed -n 's/.*端口 \([0-9]*\).*/\1/p' | head -1)"
     load_ip_cache
-    surl=""; if [ -n "$thost" ]; then surl="https://$thost/"; elif [ -n "$sport" ] && [ -n "${PUBLIC_IP:-$CACHED_PUBLIC_IP}" ]; then
+    surl=""; if valid_site_host "$thost"; then surl="https://$thost/";
+    elif [ -n "$sport" ] && valid_site_host "${PUBLIC_IP:-$CACHED_PUBLIC_IP}"; then
       if [ "$sport" = "80" ]; then surl="http://${PUBLIC_IP:-$CACHED_PUBLIC_IP}/"; else surl="http://${PUBLIC_IP:-$CACHED_PUBLIC_IP}:$sport/"; fi; fi
     queue_result "{\"id\":\"$(json_escape "$id")\",\"ok\":$ok,\"result\":\"$(json_escape "$status")\",\"site_status\":\"$(json_escape "$status")\",\"site_port\":${sport:-null},\"site_url\":\"$(json_escape "$surl")\",\"site_version\":$SITE_TEMPLATE_VERSION}"
     echo "$status"

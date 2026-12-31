@@ -132,6 +132,32 @@ async function agentMachine(env, req) {
     .bind(await sha256(token)).first();
 }
 
+
+// 网站地址校验：主机必须是带字母顶级域名的域名或公网 IP。
+// 0.0.9.71 这类数字串（版本号/流量小数误入）绝不能当网址，
+// 校验不过就保留上次有效地址，不覆盖。
+function validSiteHost(host) {
+  const h = String(host || '').trim().toLowerCase().replace(/\.$/, '');
+  if (!h) return false;
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(h)) return !!cleanIp(h);
+  if (h.includes(':')) return !!cleanIp(h.replace(/^\[|\]$/g, ''));
+  return validDomain(h) && /\.[a-z]{2,}$/.test(h);
+}
+function validSiteUrl(v) {
+  const s = String(v || '').trim().slice(0, 300);
+  try {
+    const u = new URL(s);
+    if (!['http:', 'https:'].includes(u.protocol)) return '';
+    if (u.username || u.password) return '';
+    return validSiteHost(u.hostname) ? s : '';
+  } catch { return ''; }
+}
+function siteUrlView(m) {
+  return validSiteUrl(m.site_url)
+    || (validSiteHost(m.tunnel_hostname) ? 'https://' + String(m.tunnel_hostname).trim().toLowerCase() + '/' : '')
+    || (validSiteHost(m.site_domain) ? 'https://' + String(m.site_domain).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '') + '/' : '');
+}
+
 function enrichCountry(m) {
   const cm = resolveCountry({ countryMode: m.country_mode, countryCode: m.country_code,
     detectedCountry: m.detected_country,
@@ -174,7 +200,7 @@ function machineView(m) {
     geo_checked_at: m.geo_checked_at || '',
     region_key: regionKeyOf({ ...m, geo: geoView(m) }),
     recent_tasks: m.recent_tasks || [],
-    site_url: m.site_url || '', site_port: m.site_port ?? null, site_domain: m.site_domain || '',
+    site_url: siteUrlView(m), site_port: m.site_port ?? null, site_domain: m.site_domain || '',
     agent_version: m.agent_version || '', tunnel_hostname: m.tunnel_hostname || '',
     site_version: Number(m.site_version) || 0,
     timer_enabled: m.timer_enabled ?? null, timer_next_run: m.timer_next_run || '',
@@ -351,12 +377,11 @@ export default {
             : '布置失败：' + (sanitizeOsText(r.result, 80) || '小管家未说明原因'));
           const portNum = Number(r.site_port);
           const sitePort = Number.isInteger(portNum) && portNum > 0 && portNum < 65536 ? portNum : null;
-          let siteUrl = String(r.site_url || '').trim().slice(0, 300);
-          if (!/^https?:\/\/[A-Za-z0-9.\-\[\]:]+(:\d+)?\/?$/.test(siteUrl)) siteUrl = '';
-          if (r.ok && m.tunnel_id && m.tunnel_hostname) siteUrl = 'https://' + m.tunnel_hostname;
+          let siteUrl = validSiteUrl(r.site_url);
+          if (r.ok && m.tunnel_id && validSiteHost(m.tunnel_hostname)) siteUrl = 'https://' + String(m.tunnel_hostname).trim().toLowerCase() + '/';
           const domain = String(m.site_domain || '').trim().replace(/^https?:\/\//, '').replace(/\/$/, '');
-          if (domain && /^[A-Za-z0-9.\-]+$/.test(domain)) siteUrl = 'https://' + domain;
-          if (!siteUrl && sitePort) { const ip = cleanIp(req.headers.get('cf-connecting-ip'));
+          if (validSiteHost(domain)) siteUrl = 'https://' + domain.toLowerCase() + '/';
+          if (!siteUrl && !validSiteUrl(m.site_url) && sitePort) { const ip = cleanIp(req.headers.get('cf-connecting-ip'));
             if (ip) siteUrl = 'http://' + ip + (sitePort === 80 ? '/' : ':' + sitePort + '/'); }
           await env.DB.prepare('UPDATE machines SET site_status=?, site_url=COALESCE(NULLIF(?,\'\'),site_url), site_port=COALESCE(?,site_port), site_version=COALESCE(?,site_version) WHERE id=?')
             .bind(status, r.ok ? siteUrl : '', r.ok ? sitePort : null, r.ok && Number(r.site_version) ? Number(r.site_version) : null, m.id).run();
@@ -464,7 +489,7 @@ export default {
         const reportedVer = sanitizeOsText(b.agent_version, 20) || cur.agent_version || '';
         if (quota.monitor_on && cur.site_enabled
           && String(cur.site_status || '').includes('未启动服务')
-          && reportedVer !== 'v1.0.22') {
+          && reportedVer !== 'v1.0.23') {
           const existing = await env.DB.prepare(
             "SELECT id FROM tasks WHERE machine_id=? AND type='site_deploy' AND status IN ('pending','dispatched') LIMIT 1"
           ).bind(m.id).first();
@@ -561,7 +586,7 @@ export default {
       }
       const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.22',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.23',
         config: {
           timezone: normalizeTimezone(fresh.timezone),
           timer_calendar: timerCalendarLines(fresh.timezone),
@@ -622,7 +647,7 @@ export default {
       const regions = groupMachinesByRegion(views, regionOrder)
         .map((g) => ({ key: g.key, provider: g.provider, name: g.name, name_en: g.name_en, code: g.code, country: g.country,
           machine_ids: g.machines.map((x) => x.id) }));
-      return json({ version: 'v1.0.22', app_name: await appName(env), machines: views, regions,
+      return json({ version: 'v1.0.23', app_name: await appName(env), machines: views, regions,
         region_order: regionOrder, quota: await quotaState(env),
         tunnel_auto: await (async () => { const tc = await tunnelConfig(env, url.hostname);
           const s = await allSettings(env);
