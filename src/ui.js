@@ -40,9 +40,9 @@ export function panelHtml() {
   @media (max-width:480px){h1{font-size:24px}}
   .card{background:var(--card);border-radius:16px;padding:16px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
   .card h2{font-size:18px;margin:0 0 2px} .badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;background:var(--line);color:var(--muted);margin-right:6px}
-  .row{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:9px 0;border-top:1px solid var(--line);font-size:15px}
-  .row>*{min-width:0} .row>span:last-child{overflow-wrap:anywhere;word-break:break-word;text-align:right;line-height:1.5}
-  .row>span:first-child{flex:none}
+  .row{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;padding:9px 0;border-top:1px solid var(--line);font-size:15px;max-width:100%}
+  .row>*{min-width:0} .row>span:last-child{flex:1 1 auto;min-width:0;overflow-wrap:anywhere;word-break:break-all;white-space:normal;text-align:right;line-height:1.5}
+  .row>span:first-child{flex:none;max-width:42%}
   .row:first-of-type{border-top:none} .muted{color:var(--muted);font-size:13px}
   .bar{height:8px;border-radius:999px;background:var(--line);overflow:hidden;margin:6px 0}
   .bar i{display:block;height:100%;background:var(--green);border-radius:999px}
@@ -261,7 +261,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.27</footer>
+<footer>Oracle实例闲置管家 v1.0.28</footer>
 <div class="modal-mask" id="delete-mask"><div class="modal" role="alertdialog" aria-modal="true">
   <h3>删除这台机器？</h3>
   <div class="muted" id="delete-text"></div>
@@ -467,7 +467,7 @@ function detailHtml(m){
   const taskName={'site_deploy':'布置网站','dev_assign':'分配开发项目','traffic_job':'流量任务','site_check':'网站自检','dev_build':'开发任务'};
   const taskRows=tasks.length?tasks.map(t=>'<div class="row"><span>'+esc(taskName[t.type]||t.type)+'</span><span class="muted">'+
     esc(t.status==='done'?'完成 ✓':t.status==='failed'?'失败':t.status==='pending'?'排队中':t.status==='dispatched'?'已下发':t.status)+
-    (t.result?' · '+esc(String(t.result).slice(0,60)):'')+'</span></div>').join('')
+    (t.result?' · '+esc(String(t.result)):'')+'</span></div>').join('')
     :'<div class="row"><span>最近记录</span><span class="muted">暂无（下次任务结束同步后出现）</span></div>';
   const proj=(m.dev_projects||[]).map(x=>esc(x.name)+'（'+esc(x.status||'已自动分配')+
     (x.last_result?' · '+esc(x.last_result):'')+'）').join('、')||'下次签到时自动分配';
@@ -815,7 +815,7 @@ $('#manual-count-save').onclick=async()=>{
 // 弹出层打开/排序拖动/横滑时不触发。松开后查 /api/machines 版本号，
 // 有新版整页加载新版（不用退出重进），无新版只刷新数据。
 // 桌面手动刷新走同一逻辑；版本变化时顶部胶囊提示约 2.5 秒。
-const PANEL_VERSION='v1.0.27';
+const PANEL_VERSION='v1.0.28';
 var ptrEl=document.getElementById('ptr'),ptrTxt=document.getElementById('ptrTxt');
 
 // 左边缘右滑返回（照 vps-panel-cf）：详情/设置页 1:1 跟手、首页视差
