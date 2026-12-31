@@ -10,7 +10,7 @@
 # 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
 set -u
 
-VERSION="v1.0.28"
+VERSION="v1.0.29"
 INSTALL_DIR="${IDLE_AGENT_DIR:-/opt/idle-agent}"
 SITE_DIR="$INSTALL_DIR/site"
 CONF="$INSTALL_DIR/agent.conf"
@@ -200,8 +200,11 @@ detect_cpu_percent() {
 detect_mem_used_mb() {
   awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END{if(t&&a) printf "%d", (t-a)/1024}' /proc/meminfo 2>/dev/null
 }
-detect_disk_gb() { # 输出 "已用 总量"（GB，根分区）
-  df -k / 2>/dev/null | awk 'NR==2{printf "%.1f %.1f", $3/1048576, $2/1048576}'
+detect_disk_gb() { # 输出 "已用 整盘总量"（GB）：已用取根分区，整盘取 lsblk 最大 disk 字节/1e9（规格值，如 50），读不到回退根分区总量
+  used=$(df -k / 2>/dev/null | awk 'NR==2{printf "%.1f", $3/1048576}')
+  total=$(lsblk -b -dn -o SIZE,TYPE 2>/dev/null | awk '$2=="disk" && $1>m{m=$1} END{if(m) printf "%.1f", m/1000000000}')
+  [ -z "$total" ] && total=$(df -k / 2>/dev/null | awk 'NR==2{printf "%.1f", $2/1048576}')
+  echo "$used $total"
 }
 detect_load_avg() { awk '{print $1}' /proc/loadavg 2>/dev/null; }
 detect_uptime_days() { awk '{printf "%.1f", $1/86400}' /proc/uptime 2>/dev/null; }

@@ -1052,3 +1052,11 @@ export function formatTrafficGB(gb) {
   const v = Math.max(0, Number(gb) || 0);
   return `${Math.round(v * 1000) / 1000} GB`;
 }
+
+// 整盘容量圆整到规格值：46.6/47 -> 50，93 -> 100，186 -> 200
+export function diskSpecGB(totalGB){
+  const v=Number(totalGB); if(!Number.isFinite(v)||v<=0) return null;
+  const specs=[10,20,25,30,40,50,60,80,100,120,150,200,250,300,400,500,600,800,1000,1500,2000,4000];
+  let best=specs[0]; for(const x of specs) if(Math.abs(x-v)<Math.abs(best-v)) best=x;
+  return Math.abs(best-v)/v<=0.15?best:Math.round(v);
+}

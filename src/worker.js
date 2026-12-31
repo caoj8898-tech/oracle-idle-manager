@@ -13,7 +13,7 @@ import {
   parseProjectTags, recommendProjects, LANGUAGES, normalizeLanguage, resolveLanguage,
   BUILTIN_PROJECTS, autoAssignProjects,
   windowBeijingLabel, timerCalendarLines, nextTaskRun, formatTrafficGB,
-  regionKeyOf, sanitizeRegionText, groupMachinesByRegion,
+  regionKeyOf, sanitizeRegionText, groupMachinesByRegion, diskSpecGB,
 } from './logic.js';
 import { panelHtml } from './ui.js';
 import { lookupIpGeo, geoView, geoNeedsLookup, cleanIp, cleanGeoText } from './ip-geo.js';
@@ -235,7 +235,7 @@ function machineView(m) {
     checkin_interval_minutes: m.checkin_interval_minutes ?? null,
     next_task_beijing: nextTaskRun().beijing,
     cpu_percent: m.cpu_percent ?? null, mem_used_mb: m.mem_used_mb ?? null,
-    disk_used_gb: m.disk_used_gb ?? null, disk_total_gb: m.disk_total_gb ?? null,
+    disk_used_gb: m.disk_used_gb ?? null, disk_total_gb: diskSpecGB(m.disk_total_gb), disk_detected_gb: m.disk_total_gb ?? null,
     load_avg: m.load_avg ?? null, uptime_days: m.uptime_days ?? null,
     tasks_done_today: m.tasks_done_today ?? null,
     tasks_failed_today: m.tasks_failed_today ?? null,
@@ -481,7 +481,7 @@ export default {
             numOrNull(b.site_version), checkinIp || null, m.id).run();
       }
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.28',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.29',
         config: {
           site_enabled: !!fresh.site_enabled, dev_enabled: !!fresh.dev_enabled,
           traffic_enabled: !!fresh.traffic_enabled, monitor_enabled: !!fresh.monitor_enabled,
@@ -606,7 +606,7 @@ export default {
         const reportedVer = sanitizeOsText(b.agent_version, 20) || cur.agent_version || '';
         if (quota.monitor_on && cur.site_enabled
           && String(cur.site_status || '').includes('未启动服务')
-          && reportedVer !== 'v1.0.28') {
+          && reportedVer !== 'v1.0.29') {
           const existing = await env.DB.prepare(
             "SELECT id FROM tasks WHERE machine_id=? AND type='site_deploy' AND status IN ('pending','dispatched') LIMIT 1"
           ).bind(m.id).first();
@@ -693,7 +693,7 @@ export default {
       const commands = await dispatchCommands(env, m, quota.monitor_on);
       const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.28',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.29',
         config: {
           timezone: normalizeTimezone(fresh.timezone),
           timer_calendar: timerCalendarLines(fresh.timezone),
@@ -756,7 +756,7 @@ export default {
       const regions = groupMachinesByRegion(views, regionOrder)
         .map((g) => ({ key: g.key, provider: g.provider, name: g.name, name_en: g.name_en, code: g.code, country: g.country,
           machine_ids: g.machines.map((x) => x.id) }));
-      return json({ version: 'v1.0.28', app_name: await appName(env), machines: views, regions,
+      return json({ version: 'v1.0.29', app_name: await appName(env), machines: views, regions,
         region_order: regionOrder, quota: await quotaState(env),
         tunnel_auto: await (async () => { const tc = await tunnelConfig(env, url.hostname);
           const s = await allSettings(env);
