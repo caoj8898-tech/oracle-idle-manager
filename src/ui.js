@@ -259,7 +259,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.20</footer>
+<footer>Oracle实例闲置管家 v1.0.21</footer>
 <div class="modal-mask" id="delete-mask"><div class="modal" role="alertdialog" aria-modal="true">
   <h3>删除这台机器？</h3>
   <div class="muted" id="delete-text"></div>
@@ -427,8 +427,8 @@ function instanceRow(m){
   '<span class="badge">'+(m.account_type==='upgraded'?'升级号':'免费号')+'</span>'+
   '<span class="online">'+(online?'在线':'尚未同步')+'</span></div>'+
   osLine(m)+
-  '<div class="slimline"><span class="k">今日出站 '+(m.today_up_gb||0)+' GB</span>'+
-  '<span>本月 '+m.progress.usedGB+' / '+m.progress.targetGB+' GB</span></div>'+
+   '<div class="slimline"><span class="k">今日出站 '+fmtTraffic(m.today_up_gb)+'</span>'+
+  '<span>本月 '+fmtTraffic(m.progress.usedGB)+' / '+m.progress.targetGB+' GB</span></div>'+
   '<div class="slimline"><span class="k">'+esc((m.site_status==='布置排队中'?'布置排队中（等待小管家同步）':m.site_status)||'网站待布置')+
   (m.current_task?' · '+esc(m.current_task):(m.dev_status?' · '+esc(m.dev_status):''))+'</span></div>'+
   (siteEntry(m,true)?'<div class="slimline">'+siteEntry(m,true)+'</div>':'')+
@@ -451,6 +451,7 @@ function regionCard(g, byId){
   '<div class="region-machines'+(ms.length===2?' c2':ms.length===1?' c1':'')+'">'+
   ms.map(instanceRow).join('')+'</div></article>';
 }
+function fmtTraffic(gb){var v=Math.max(0,Number(gb)||0);return (Math.round(v*1000)/1000)+' GB'}
 function fmtNum(v,unit){return (v===null||v===undefined||v==='')?'待同步':(Math.round(Number(v)*10)/10+(unit||''))}
 function pctBar(pct,color){const w=Math.max(0,Math.min(100,Number(pct)||0));
   return '<div class="bar"><i style="width:'+w+'%'+(color?';background:'+color:'')+'"></i></div>'}
@@ -495,15 +496,18 @@ function detailHtml(m){
   '</div><p class="muted">数据截至上次任务同步，没上报过的显示待同步，不编造数字。</p></section>'+
 
   '<section class="card" style="margin-top:14px"><h2>流量</h2>'+(m.traffic_enabled?'':'<p class="muted">流量任务开关已关闭：不会跑流量任务，打开下方「流量任务」开关后下次同步生效。</p>')+
-  '<div class="row"><span>今日出站 / 入站</span><span>'+m.today_up_gb+' GB / '+m.today_down_gb+' GB</span></div>'+
-  '<div style="margin-top:10px"><b style="font-size:21px">'+p.usedGB+' GB</b> <span class="muted">/ 本月目标 '+p.targetGB+' GB（UTC 自然月，北京时间每月 1 日 08:00 重置）</span></div>'+
+   '<div class="row"><span>今日出站 / 入站</span><span>'+fmtTraffic(m.today_up_gb)+' / '+fmtTraffic(m.today_down_gb)+'</span></div>'+
+   '<div style="margin-top:10px"><b style="font-size:21px">'+fmtTraffic(p.usedGB)+'</b> <span class="muted">/ 本月目标 '+p.targetGB+' GB（UTC 自然月，北京时间每月 1 日 08:00 重置）</span></div>'+
   '<div class="bar"><i style="width:'+p.percent+'%"></i></div>'+
   '<div class="muted">已用 '+p.percent+'% · 还差 '+p.remainGB+' GB · '+esc(p.status)+' · 接近上限自动停大任务</div></section>'+
 
   '<section class="card" style="margin-top:14px"><h2>任务</h2>'+
   '<div class="row"><span>当前任务</span><span>'+esc(m.current_task||'无')+'</span></div>'+
   '<div class="row"><span>今日完成 / 失败</span><span>'+(m.tasks_done_today??'待同步')+' / '+(m.tasks_failed_today??'待同步')+'</span></div>'+
-  '<div class="row"><span>下次任务 / 同步</span><span class="muted">北京时间 15:30~次日 04:00 之间（UTC 07:30~20:00，带随机延迟）；任务结束才同步，北京时间 08:00~15:30 不运行、不同步</span></div>'+
+  '<div class="row"><span>本地定时器</span><span>'+(m.timer_enabled===1||m.timer_enabled===true?'已启用 ✓':m.timer_enabled===0||m.timer_enabled===false?'未启用（下次同步自动补装）':'待小管家上报（升级后同步显示）')+'</span></div>'+
+  '<div class="row"><span>下次任务</span><span>北京时间 '+esc(m.next_task_beijing||'')+' 起（+0~30 分钟随机延迟，UTC 白天窗口）；北京时间 08:00~15:30 不运行、不同步</span></div>'+
+  (m.timer_last_run?'<div class="row"><span>定时器上次触发</span><span class="muted">'+esc(m.timer_last_run)+'</span></div>':'')+
+  '<div class="row"><span>上次任务结果</span><span class="muted">'+esc(m.last_task_result||'暂无（任务跑完同步后显示）')+'</span></div>'+
   taskRows+'</section>'+
 
   '<section class="card" style="margin-top:14px"><h2>网站与项目</h2>'+
@@ -804,7 +808,7 @@ $('#manual-count-save').onclick=async()=>{
 // 弹出层打开/排序拖动/横滑时不触发。松开后查 /api/machines 版本号，
 // 有新版整页加载新版（不用退出重进），无新版只刷新数据。
 // 桌面手动刷新走同一逻辑；版本变化时顶部胶囊提示约 2.5 秒。
-const PANEL_VERSION='v1.0.20';
+const PANEL_VERSION='v1.0.21';
 var ptrEl=document.getElementById('ptr'),ptrTxt=document.getElementById('ptrTxt');
 
 // 左边缘右滑返回（照 vps-panel-cf）：详情/设置页 1:1 跟手、首页视差

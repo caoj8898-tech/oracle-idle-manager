@@ -1,0 +1,11 @@
+{
+  "note": "Article bodies are built into the agent generate_site (en/zh). To customize, edit the arts list there or replace titles here for reference.",
+  "articles": [
+    {"category": "Backup", "title_en": "Three layers of a backup you can trust", "title_zh": "可靠备份的三个层次"},
+    {"category": "Monitoring", "title_en": "A daily checklist for small servers", "title_zh": "小服务器的日常监测清单"},
+    {"category": "Performance", "title_en": "Keeping a static site fast", "title_zh": "让静态网站保持快速"},
+    {"category": "Security", "title_en": "Hardening a small server without locking yourself out", "title_zh": "加固小服务器，又不把自己锁在门外"},
+    {"category": "Automation", "title_en": "Automating the boring parts", "title_zh": "把无聊的事自动化"},
+    {"category": "Networking", "title_en": "Understanding bandwidth and traffic budgets", "title_zh": "看懂带宽和流量预算"}
+  ]
+}

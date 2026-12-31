@@ -12,7 +12,7 @@ import {
   normalizeCountryMode, parseCountryInput, resolveCountry, detectedCountryUpdate, countryRecheckOutcome,
   parseProjectTags, recommendProjects, LANGUAGES, normalizeLanguage, resolveLanguage,
   BUILTIN_PROJECTS, autoAssignProjects,
-  windowBeijingLabel, timerCalendarLines,
+  windowBeijingLabel, timerCalendarLines, nextTaskRun, formatTrafficGB,
   regionKeyOf, sanitizeRegionText, groupMachinesByRegion,
 } from './logic.js';
 import { panelHtml } from './ui.js';
@@ -176,6 +176,10 @@ function machineView(m) {
     recent_tasks: m.recent_tasks || [],
     site_url: m.site_url || '', site_port: m.site_port ?? null, site_domain: m.site_domain || '',
     agent_version: m.agent_version || '', tunnel_hostname: m.tunnel_hostname || '',
+    site_version: Number(m.site_version) || 0,
+    timer_enabled: m.timer_enabled ?? null, timer_next_run: m.timer_next_run || '',
+    timer_last_run: m.timer_last_run || '', last_task_result: m.last_task_result || '',
+    next_task_beijing: nextTaskRun().beijing,
     cpu_percent: m.cpu_percent ?? null, mem_used_mb: m.mem_used_mb ?? null,
     disk_used_gb: m.disk_used_gb ?? null, disk_total_gb: m.disk_total_gb ?? null,
     load_avg: m.load_avg ?? null, uptime_days: m.uptime_days ?? null,
@@ -329,7 +333,13 @@ export default {
         : (b.arch ? 'AMD' : m.arch);
       // 送上来的任务结果逐条落库（本地队列合并后可能有多条）。
       for (const r of Array.isArray(b.task_results) ? b.task_results.slice(0, 20) : []) {
-        if (!r || !r.id) continue;
+        if (!r) continue;
+        if (!r.id) { // 本地定时任务结果（无面板任务 id）：落一条记录供详情显示
+          const lt = ['site_check','dev_build','traffic_job'].includes(r.type) ? r.type : null;
+          if (lt) await env.DB.prepare('INSERT INTO tasks(id, machine_id, type, status, result, created_at, updated_at) VALUES(?,?,?,?,?,?,?)')
+            .bind(uid(), m.id, lt, r.ok ? 'done' : 'failed', String(r.result || '').slice(0, 500), nowIso(), nowIso()).run();
+          continue;
+        }
         const task = await env.DB.prepare('SELECT type FROM tasks WHERE id=? AND machine_id=?')
           .bind(String(r.id), m.id).first();
         if (!task) continue;
@@ -348,8 +358,8 @@ export default {
           if (domain && /^[A-Za-z0-9.\-]+$/.test(domain)) siteUrl = 'https://' + domain;
           if (!siteUrl && sitePort) { const ip = cleanIp(req.headers.get('cf-connecting-ip'));
             if (ip) siteUrl = 'http://' + ip + (sitePort === 80 ? '/' : ':' + sitePort + '/'); }
-          await env.DB.prepare('UPDATE machines SET site_status=?, site_url=COALESCE(NULLIF(?,\'\'),site_url), site_port=COALESCE(?,site_port) WHERE id=?')
-            .bind(status, r.ok ? siteUrl : '', r.ok ? sitePort : null, m.id).run();
+          await env.DB.prepare('UPDATE machines SET site_status=?, site_url=COALESCE(NULLIF(?,\'\'),site_url), site_port=COALESCE(?,site_port), site_version=COALESCE(?,site_version) WHERE id=?')
+            .bind(status, r.ok ? siteUrl : '', r.ok ? sitePort : null, r.ok && Number(r.site_version) ? Number(r.site_version) : null, m.id).run();
           m.site_status = status;
           // 小管家实际端口和隧道转发目标不一致时，面板顺手改隧道配置。
           if (r.ok && m.tunnel_id && sitePort && sitePort !== Number(m.site_port)) {
@@ -423,6 +433,9 @@ export default {
         region_en_auto=COALESCE(?,region_en_auto),
         geo_country=COALESCE(?,geo_country),
         geo_checked_at=COALESCE(?,geo_checked_at), agent_version=COALESCE(NULLIF(?,''),agent_version),
+        site_version=COALESCE(?,site_version), timer_enabled=COALESCE(?,timer_enabled),
+        timer_next_run=COALESCE(NULLIF(?,''),timer_next_run), timer_last_run=COALESCE(NULLIF(?,''),timer_last_run),
+        last_task_result=COALESCE(NULLIF(?,''),last_task_result),
         last_sync_at=?, last_sync_event=?, syncs_today=?, syncs_day=?,
         config_pending=0, pending_since=NULL WHERE id=?`)
         .bind(arch, b.cpu_cores ?? m.cpu_cores, b.ram_mb ?? m.ram_mb,
@@ -436,6 +449,9 @@ export default {
           geo?.provider || null, geo?.city_zh || null, geo?.city_en || null,
           geo?.country ? geo.country.toUpperCase() : null,
           geo ? beijingString() : null, sanitizeOsText(b.agent_version, 20),
+          numOrNull(b.site_version), typeof b.timer_enabled === 'boolean' ? (b.timer_enabled ? 1 : 0) : null,
+          sanitizeOsText(b.timer_next_run, 80), sanitizeOsText(b.timer_last_run, 80),
+          sanitizeOsText(b.last_task_result, 200),
           beijingString(), syncEvent,
           syncsToday + 1, day, m.id).run();
       const quota = await quotaState(env);
@@ -448,7 +464,7 @@ export default {
         const reportedVer = sanitizeOsText(b.agent_version, 20) || cur.agent_version || '';
         if (quota.monitor_on && cur.site_enabled
           && String(cur.site_status || '').includes('未启动服务')
-          && reportedVer !== 'v1.0.20') {
+          && reportedVer !== 'v1.0.21') {
           const existing = await env.DB.prepare(
             "SELECT id FROM tasks WHERE machine_id=? AND type='site_deploy' AND status IN ('pending','dispatched') LIMIT 1"
           ).bind(m.id).first();
@@ -467,6 +483,39 @@ export default {
                 nowIso(), nowIso()).run();
             await env.DB.prepare("UPDATE machines SET site_status='布置排队中（等待小管家同步）', config_pending=1, pending_since=? WHERE id=?")
               .bind(beijingString(), m.id).run();
+          }
+        }
+      }
+
+      // 网站模板升级自动重布置：已布置但 site_version<2 的旧站，
+      // 这次同步自动排一条重布置（新版小管家同轮/下轮执行完整网站）。
+      {
+        const cur3 = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
+        if (quota.monitor_on && cur3.site_enabled
+          && (Number(cur3.site_version) || 0) < 2
+          && (String(cur3.site_status || '').startsWith('已布置') || cur3.site_url)) {
+          const existing3 = await env.DB.prepare(
+            "SELECT id FROM tasks WHERE machine_id=? AND type='site_deploy' AND status IN ('pending','dispatched') LIMIT 1").bind(m.id).first();
+          if (!existing3) {
+            const match3 = resolveCountry({ countryMode: cur3.country_mode, countryCode: cur3.country_code,
+              detectedCountry: cur3.detected_country,
+              autoMatch: cur3.auto_match === undefined || cur3.auto_match === null ? true : !!cur3.auto_match });
+            let tunnel3 = null, note3 = '';
+            const tc3 = await tunnelConfig(env, url.hostname);
+            const port3 = Number(cur3.site_port) > 60000 ? Number(cur3.site_port) : tunnelPortFor(m.id);
+            if (tc3.token && tc3.domain) {
+              try { tunnel3 = await provisionTunnel({ ...tc3, machine: cur3, port: port3 });
+                await env.DB.prepare('UPDATE machines SET tunnel_id=?, tunnel_hostname=?, tunnel_dns_id=?, site_port=? WHERE id=?')
+                  .bind(tunnel3.tunnelId, tunnel3.hostname, tunnel3.dnsId, port3, m.id).run();
+              } catch (e) { note3 = '隧道建立失败（' + String(e.message || e).slice(0, 80) + '），已走端口模式'; }
+            }
+            await env.DB.prepare('INSERT INTO tasks(id, machine_id, type, payload, created_at, updated_at) VALUES(?,?,?,?,?,?)')
+              .bind(uid(), m.id, 'site_deploy', JSON.stringify({
+                template: cur3.site_template || '极简博客', title: cur3.site_title || 'My Site',
+                language: resolveLanguage({ languageCode: cur3.language_code, countryMatch: match3 }).language,
+                site_port: port3, site_version: 2, site_seed: [...m.id].reduce((a,c)=>a+c.charCodeAt(0),0),
+                tunnel_token: tunnel3?.tunnelToken || '', tunnel_hostname: tunnel3?.hostname || '',
+                tunnel_note: note3, auto_redeploy: true }), nowIso(), nowIso()).run();
           }
         }
       }
@@ -512,7 +561,7 @@ export default {
       }
       const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.20',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.21',
         config: {
           timezone: normalizeTimezone(fresh.timezone),
           timer_calendar: timerCalendarLines(fresh.timezone),
@@ -573,7 +622,7 @@ export default {
       const regions = groupMachinesByRegion(views, regionOrder)
         .map((g) => ({ key: g.key, provider: g.provider, name: g.name, name_en: g.name_en, code: g.code, country: g.country,
           machine_ids: g.machines.map((x) => x.id) }));
-      return json({ version: 'v1.0.20', app_name: await appName(env), machines: views, regions,
+      return json({ version: 'v1.0.21', app_name: await appName(env), machines: views, regions,
         region_order: regionOrder, quota: await quotaState(env),
         tunnel_auto: await (async () => { const tc = await tunnelConfig(env, url.hostname);
           const s = await allSettings(env);
@@ -808,7 +857,7 @@ export default {
         .bind(id, deploy[1], 'site_deploy',
           JSON.stringify({ template, title: String(b.title || 'My Site'), domain: String(b.domain || ''),
             language: resolveLanguage({ languageCode: dm?.language_code, countryMatch: match }).language, style_label: match.style_label,
-            country: match.effective_country, site_port: port,
+            country: match.effective_country, site_port: port, site_seed: [...deploy[1]].reduce((a,c)=>a+c.charCodeAt(0),0),
             tunnel_token: tunnel?.tunnelToken || '', tunnel_hostname: tunnel?.hostname || '',
             tunnel_note: tunnelNote }),
           nowIso(), nowIso()).run();

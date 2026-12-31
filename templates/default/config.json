@@ -1,0 +1,12 @@
+{
+  "title": "My Site",
+  "language": "en-US",
+  "theme": "auto",
+  "hero": { "subtitle": "", "gradient": ["#0a84ff", "#5e5ce6"] },
+  "images": { "hero_svg": "hero.svg", "card_style": "gradient" },
+  "sections": ["home", "articles", "archive", "search", "about", "contact"],
+  "categories": ["Backup", "Monitoring", "Performance", "Security", "Automation", "Networking"],
+  "tags": ["backup", "restore", "checklist", "static-site", "ssh", "automation", "bandwidth"],
+  "articles": "articles.json",
+  "note": "Copy this folder, edit title/language/text/images, redeploy. theme=auto picks a palette variant per machine seed."
+}

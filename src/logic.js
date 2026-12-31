@@ -203,7 +203,7 @@ export function trafficProgress({ machineId, monthOutGB, now = new Date() }) {
     utcMonth: ym,
     resetBeijing: nextMonthResetUtc(now).resetBeijing,
     targetGB: target,
-    usedGB: Math.round(used * 10) / 10,
+    usedGB: Math.round(used * 1000) / 1000,
     remainGB: Math.max(0, Math.round((target - used) * 10) / 10),
     percent: Math.min(100, Math.round(used / target * 1000) / 10),
     expectedByTodayGB: Math.round(expectedByToday * 10) / 10,
@@ -915,4 +915,24 @@ export function groupMachinesByRegion(machines, regionOrder = []) {
   return [...groups.values()].sort((a, b) =>
     rank(a.key) - rank(b.key)
     || String(a.machines[0]?.created_at || '').localeCompare(String(b.machines[0]?.created_at || '')));
+}
+
+// 下一次本地任务时点（UTC 07:30/10:30/13:30/16:30/19:30 + 0~30 分钟随机），
+// 面板按北京时间显示。返回 {utc:Date, beijing:'YYYY-MM-DD HH:MM'}。
+export function nextTaskRun(now = new Date()) {
+  const slots = [[7,30],[10,30],[13,30],[16,30],[19,30]];
+  for (let add = 0; add < 2; add++) {
+    for (const [h, mi] of slots) {
+      const t = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + add, h, mi));
+      if (t > now) {
+        const bj = new Date(t.getTime() + 8 * 3600e3);
+        const pad = (n) => String(n).padStart(2, '0');
+        return { utc: t, beijing: `${bj.getUTCFullYear()}-${pad(bj.getUTCMonth()+1)}-${pad(bj.getUTCDate())} ${pad(bj.getUTCHours())}:${pad(bj.getUTCMinutes())}` };
+      }
+    }
+  }
+}
+export function formatTrafficGB(gb) {
+  const v = Math.max(0, Number(gb) || 0);
+  return `${Math.round(v * 1000) / 1000} GB`;
 }

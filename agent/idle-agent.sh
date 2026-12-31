@@ -9,7 +9,7 @@
 # 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
 set -u
 
-VERSION="v1.0.20"
+VERSION="v1.0.21"
 INSTALL_DIR="${IDLE_AGENT_DIR:-/opt/idle-agent}"
 SITE_DIR="$INSTALL_DIR/site"
 CONF="$INSTALL_DIR/agent.conf"
@@ -227,6 +227,33 @@ queued_results_json() {
   if [ -s "$QUEUE" ]; then paste -sd, "$QUEUE"; else echo ""; fi
 }
 
+
+# 定时器状态上报 + 每次同步/升级都确保定时器已安装启用。
+# 旧版升级路径曾经只换脚本不装定时器，机器就一直不跑任务；
+# 现在 sync 入口先 ensure_timer，缺了自动补装并 enable --now。
+LAST_TASK_FILE="$INSTALL_DIR/last-task.txt"
+timer_field() { # timer_field 属性名
+  systemctl show idle-agent.timer -p "$1" --value 2>/dev/null | head -1
+}
+timer_enabled() {
+  command -v systemctl >/dev/null 2>&1 || { echo null; return; }
+  case "$(systemctl is-enabled idle-agent.timer 2>/dev/null)" in
+    enabled|enabled-runtime) echo true ;; *) echo false ;;
+  esac
+}
+ensure_timer() {
+  [ "$(id -u)" = "0" ] || return 0
+  command -v systemctl >/dev/null 2>&1 || return 0
+  if [ "$(systemctl is-enabled idle-agent.timer 2>/dev/null)" != "enabled" ] \
+     || [ ! -f "$SYSTEMD_DIR/idle-agent.timer" ]; then
+    install_units >/dev/null 2>&1 || true
+  fi
+  systemctl enable --now idle-agent.timer >/dev/null 2>&1 || true
+}
+site_version_local() {
+  local v=""; [ -f "$SITE_DIR/.site-version" ] && v="$(tr -dc '0-9' < "$SITE_DIR/.site-version")"
+  echo "${v:-0}"
+}
 # sync_once 事件名(install/task_end/manual) [recheck]
 # 普通同步不查 IP；只有安装、菜单手动重查（第二个参数 recheck）、
 # 或上次同步回送了 recheck_country 标记时，才在同步前查一次。
@@ -236,6 +263,7 @@ queued_results_json() {
 # 失败/超上限：结果留在队列，下一次同步合并带上，本地任务照常跑。
 sync_once() {
   local event="${1:-manual}" want_recheck="${2:-}"
+  ensure_timer
   load_conf
   [ -n "$PANEL_URL" ] && [ -n "$AGENT_TOKEN" ] || { echo "还没配置面板地址和令牌，先运行安装。"; return 1; }
   if [ "$(syncs_today)" -ge "$MAX_SYNCS_PER_DAY" ]; then
@@ -260,7 +288,7 @@ EOF
   load_ip_cache; DETECTED_COUNTRY="$CACHED_COUNTRY"
   if [ "$event" = "install" ] || [ "$want_recheck" = "recheck" ] || [ "$RECHECK_COUNTRY" = "1" ]; then check_public_ip_country; recheck_done=1; fi
   results="$(queued_results_json)"
-  body="{\"event\":\"$event\",\"agent_version\":\"$VERSION\",\"arch\":\"$arch\",\"cpu_cores\":$cpu,\"ram_mb\":$ram,\"os_pretty\":\"$os_pretty\",\"kernel\":\"$kernel\",\"detected_country\":\"$DETECTED_COUNTRY\",\"public_ip\":\"$PUBLIC_IP\",\"ip_changed\":$([ "$IP_CHANGED" = 1 ] && echo true || echo false),\"country_check_ok\":$([ "$COUNTRY_CHECK_OK" = 1 ] && echo true || echo false),\"country_recheck_done\":$([ "$recheck_done" = 1 ] && echo true || echo false),\"today_up_gb\":$up,\"today_down_gb\":$down,\"month_out_gb\":$month,\"cpu_percent\":${cpu_pct:-null},\"mem_used_mb\":${mem_used:-null},\"disk_used_gb\":${disk_used:-null},\"disk_total_gb\":${disk_total:-null},\"load_avg\":${load_avg:-null},\"uptime_days\":${uptime_days:-null},\"utc_month\":\"$(utc_month_key)\",\"task_results\":[$results]}"
+  body="{\"event\":\"$event\",\"agent_version\":\"$VERSION\",\"arch\":\"$arch\",\"cpu_cores\":$cpu,\"ram_mb\":$ram,\"os_pretty\":\"$os_pretty\",\"kernel\":\"$kernel\",\"detected_country\":\"$DETECTED_COUNTRY\",\"public_ip\":\"$PUBLIC_IP\",\"ip_changed\":$([ "$IP_CHANGED" = 1 ] && echo true || echo false),\"country_check_ok\":$([ "$COUNTRY_CHECK_OK" = 1 ] && echo true || echo false),\"country_recheck_done\":$([ "$recheck_done" = 1 ] && echo true || echo false),\"today_up_gb\":$up,\"today_down_gb\":$down,\"month_out_gb\":$month,\"cpu_percent\":${cpu_pct:-null},\"mem_used_mb\":${mem_used:-null},\"disk_used_gb\":${disk_used:-null},\"disk_total_gb\":${disk_total:-null},\"load_avg\":${load_avg:-null},\"uptime_days\":${uptime_days:-null},\"utc_month\":\"$(utc_month_key)\",\"site_version\":$(site_version_local),\"timer_enabled\":$(timer_enabled),\"timer_next_run\":\"$(json_escape "$(timer_field NextElapseUSecRealtime)")\",\"timer_last_run\":\"$(json_escape "$(timer_field LastTriggerUSec)")\",\"last_task_result\":\"$(json_escape "$(cat "$LAST_TASK_FILE" 2>/dev/null)")\",\"task_results\":[$results]}"
   resp="$(curl -fsS -X POST -H "Authorization: Bearer $AGENT_TOKEN" \
     -H 'content-type: application/json' -d "$body" "$PANEL_URL/api/agent/sync")" || {
     echo "同步失败，结果保留在本地队列，本地任务不受影响。"
@@ -303,26 +331,185 @@ except OSError: sys.exit(1)' "$1" 2>/dev/null
   elif command -v ss >/dev/null 2>&1; then ! ss -ltn 2>/dev/null | grep -q ":$1 "
   else return 1; fi
 }
+# 网站模板版本：面板据此判断旧站是否要自动重新布置。
+SITE_TEMPLATE_VERSION=2
+# 完整网站生成：首页/文章列表/文章详情/关于，导航+页脚，响应式。
+# 语言感知：中文出中文内容，其它语言导航本地化、正文英文（默认 en-US）。
+# 内容是通用技术笔记，不编造人物身份/经历。
+generate_site() { # generate_site 模板 标题 语言
+  SITE_TITLE="$2" SITE_TEMPLATE="$1" SITE_LANG="$3" SITE_DIR_OUT="$SITE_DIR" SITE_SEED="${SITE_SEED:-0}" \
+  SITE_VER="$SITE_TEMPLATE_VERSION" python3 - <<'PYEOF'
+import html, os
+title=os.environ.get("SITE_TITLE") or "My Site"
+template=os.environ.get("SITE_TEMPLATE") or ""
+lang=os.environ.get("SITE_LANG") or "en-US"
+out=os.environ["SITE_DIR_OUT"]; ver=os.environ.get("SITE_VER","2")
+zh=lang.lower().startswith("zh")
+NAV={"en":("Home","Articles","About"),"zh":("首页","文章","关于"),
+"ja":("ホーム","記事","概要"),"ko":("홈","글","소개"),"de":("Start","Artikel","Über"),
+"fr":("Accueil","Articles","À propos"),"es":("Inicio","Artículos","Acerca de")}
+nav=NAV.get(lang[:2].lower(),NAV["en"])
+if zh:
+  hero_sub="关于自托管、备份与小服务器运维的笔记。"
+  latest="最新文章"; read="阅读全文"; about_t="关于本站"
+  about=["本站记录自托管服务、备份策略和小型服务器的日常运维经验。",
+         "内容以实用为主：能复现的步骤、明确的检查清单，以及出问题时先看哪里。"]
+  arts=[
+   ("可靠备份的三个层次","备份不是复制一份文件就结束。真正可靠的备份要同时回答三个问题：数据放在哪里、多久验证一次、恢复需要多长时间。",
+    ["第一层是本机快照，解决误删和改坏配置；第二层是异地副本，解决机器本身故障；第三层是定期恢复演练，确认备份真的能打开。",
+     "每层都要有明确保留周期。没有演练过的备份只能算希望，不能算方案。恢复演练时记录耗时，下次扩容或换机器就有依据。"]),
+   ("小服务器的日常监测清单","小服务器不需要复杂的监控平台，但几个关键指标必须定期看：磁盘、内存、负载、证书到期和备份结果。",
+    ["磁盘满是最常见的静默故障。给磁盘使用率设提醒，日志做轮转，大文件定期清理。证书和域名到期提前一个月提醒，避免半夜被叫醒。",
+     "监测的目的是在用户发现之前先知道。哪怕只是每天一封汇总，也比出事后翻日志强。"]),
+   ("让静态网站保持快速","静态网站天然快，但图片过大、字体过多、脚本堆积一样会拖慢它。保持快速的方法很朴素。",
+    ["图片先压缩再上传，尺寸按实际显示大小准备；字体只用系统字体或子集；能不用脚本就不用。页面越简单，维护越省心。",
+     "上线前用手机网络打开一次，感受真实速度。实验室分数好看，不如真机打开顺畅。"])]
+
+  arts += [
+   ("加固小服务器，又不把自己锁在门外","多数加固教程都栽在同一步：没测试新会话就改 SSH 设置。顺序比任何单个设置都重要。",
+    ["改访问规则时保留一个已登录会话，确认新登录能进再关旧的。优先密钥登录，密钥确认可用后再关密码登录；防火墙默认拒绝、按需放行。",
+     "自动安全更新、日常非 root 账号、登录限速，基本覆盖小服务器的主要风险。"]),
+   ("把无聊的事自动化","备份、续期、日志轮转、健康检查，都是人最容易忘的事。定时器加一小段脚本就能免费记住。",
+    ["从一件开始：每晚备份并记录成功日志。再加每周恢复验证，然后是证书续期和磁盘告警。自动化要失败大声报、成功安静过。",
+     "脚本保持小、幂等、可读。未来的维护者就是你自己。"]),
+   ("看懂带宽和流量预算","月流量数字很抽象，换算一下就具体了：持续 1 Mbps 大约是每月 324 GB。知道换算，预算才有概念。",
+    ["优化前先测每个服务的真实用量。静态文件、媒体和备份通常占大头，接口调用很少。压缩和缓存先砍最大的部分。",
+     "在月预算一半和四分之三处设提醒，让意外以警告形式出现，而不是账单。"])]
+  foot="自托管笔记 · 静态站点"
+else:
+  hero_sub="Notes on self-hosting, backups, and running small servers well."
+  latest="Latest articles"; read="Read more"; about_t="About this site"
+  about=["This site collects practical notes on self-hosted services, backup strategy, and day-to-day care of small servers.",
+         "The focus is practical: reproducible steps, clear checklists, and where to look first when something breaks."]
+  arts=[
+   ("Three layers of a backup you can trust","A backup is not finished when a file is copied. A trustworthy backup answers three questions: where the data lives, how often it is verified, and how long a restore takes.",
+    ["Layer one is a local snapshot for accidental deletions and bad config changes. Layer two is an off-site copy for when the machine itself fails. Layer three is a regular restore drill that proves the backup actually opens.",
+     "Each layer needs a clear retention period. A backup that has never been restored is a hope, not a plan. Time every drill so future migrations have real numbers to work with."]),
+   ("A daily checklist for small servers","A small server does not need a complex monitoring platform, but a few signals deserve regular attention: disk, memory, load, certificate expiry, and backup results.",
+    ["A full disk is the most common silent failure. Alert on disk usage, rotate logs, and clean up large files on a schedule. Renew certificates and domains a month early instead of being woken up at night.",
+     "The point of monitoring is to know before your visitors do. Even a single daily summary beats digging through logs after an outage."]),
+   ("Keeping a static site fast","Static sites are fast by nature, but oversized images, too many fonts, and piled-up scripts will still slow one down. The fixes are refreshingly plain.",
+    ["Compress images before uploading and size them for how they are actually displayed. Use system fonts or a subset. Skip scripts you do not need. The simpler the page, the easier it is to maintain.",
+     "Before publishing, open the site once on a phone connection. A good lab score matters less than a page that feels instant on a real device."])]
+
+  arts += [
+   ("Hardening a small server without locking yourself out","Most hardening advice fails at the same step: changing SSH settings before testing a second session. Order matters more than any single setting.",
+    ["Keep one working session open while you change access rules, and test a fresh login before closing it. Prefer key-based login, disable password login only after keys work, and keep the firewall default-deny with explicit exceptions.",
+     "Automatic security updates, a non-root daily account, and fail2ban-style rate limiting cover most real-world risk for a small personal server."]),
+   ("Automating the boring parts","Backups, renewals, log rotation, and health checks are exactly the jobs humans forget. A timer and a short script remember them for free.",
+    ["Start with one job: a nightly backup with a success log. Add a weekly restore check. Then automate certificate renewal and disk-usage alerts. Each automation should report failure loudly and success quietly.",
+     "Keep scripts small, idempotent, and readable. Future you is the maintainer."]),
+   ("Understanding bandwidth and traffic budgets","Monthly traffic numbers look abstract until you convert them: a steady 1 Mbps is roughly 324 GB a month. Knowing the conversion makes budgets concrete.",
+    ["Measure real usage per service before optimizing. Static files, media, and backups usually dominate; API calls rarely do. Compression and caching cut the biggest slices first.",
+     "Set alerts at half and three-quarters of the monthly budget so surprises arrive as warnings, not bills."])]
+  foot="Self-hosting notes · Static site"
+
+# 每台机器自动变体：seed 选配色 + 文章顺序，不同机器不完全一样
+try: seed=int(os.environ.get("SITE_SEED") or 0)
+except Exception: seed=0
+PALETTES=[("#0a84ff","#5e5ce6"),("#30d158","#0a84ff"),("#ff9f0a","#ff375f"),("#bf5af2","#ff6482")]
+ACCENT,ACCENT2=PALETTES[seed%len(PALETTES)]
+if arts: arts=arts[seed%len(arts):]+arts[:seed%len(arts)]
+
+CATS=(["备份","监测","性能","安全","自动化","网络"] if zh else ["Backup","Monitoring","Performance","Security","Automation","Networking"])
+TAGS=(["备份","恢复","清单","静态站","SSH","定时任务","带宽"] if zh else ["backup","restore","checklist","static-site","ssh","automation","bandwidth"])
+labels={"search":"搜索" if zh else "Search","archive":"归档" if zh else "Archive","contact":"联系" if zh else "Contact",
+"cats":"分类" if zh else "Categories","tags":"标签" if zh else "Tags","all":"全部文章" if zh else "All articles",
+"search_ph":"搜索文章标题或关键词…" if zh else "Search titles or keywords…",
+"contact_note":"本站是静态站点，不在服务器保存留言。填写后点按钮会打开你的邮件应用发送。" if zh else "This is a static site and stores nothing on the server. The button opens your mail app to send.",
+"name":"你的名字" if zh else "Your name","email":"你的邮箱" if zh else "Your email","msg":"留言内容" if zh else "Message","send":"用邮件发送" if zh else "Send via email"}
+T=html.escape(title)
+CSS="""*{box-sizing:border-box}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;color:#1d1d1f;background:#f5f5f7;line-height:1.65}
+a{color:#0066cc;text-decoration:none}a:hover{text-decoration:underline}
+header{position:sticky;top:0;background:rgba(251,251,253,.82);backdrop-filter:saturate(180%) blur(20px);border-bottom:1px solid rgba(0,0,0,.08);z-index:10}
+.nav{max-width:980px;margin:0 auto;padding:14px 22px;display:flex;align-items:center;gap:28px}
+.brand{font-weight:700;color:#1d1d1f;font-size:17px;margin-right:auto}
+.nav a{color:#424245;font-size:15px}
+main{max-width:980px;margin:0 auto;padding:0 22px 72px}
+.hero{text-align:center;padding:84px 12px 56px}
+.hero h1{font-size:clamp(36px,6vw,56px);line-height:1.12;margin:0 0 16px;letter-spacing:-.02em}
+.hero p{font-size:clamp(17px,2.4vw,21px);color:#6e6e73;margin:0 auto;max-width:640px}
+h2.sec{font-size:28px;margin:36px 0 18px;letter-spacing:-.01em}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:18px}
+.card{background:#fff;border-radius:18px;padding:26px;box-shadow:0 4px 24px rgba(0,0,0,.05)}
+.card h3{margin:0 0 10px;font-size:20px;line-height:1.35}
+.card p{color:#515154;margin:0 0 14px}
+article.body{max-width:720px;margin:0 auto;padding-top:56px}
+article.body h1{font-size:clamp(30px,5vw,42px);line-height:1.2;letter-spacing:-.02em}
+article.body p{font-size:17px;color:#333336}
+footer{border-top:1px solid rgba(0,0,0,.08);color:#6e6e73;font-size:14px}
+.foot{max-width:980px;margin:0 auto;padding:26px 22px;display:flex;gap:20px;flex-wrap:wrap}
+.foot span{margin-right:auto}
+.thumb{height:120px;border-radius:14px;margin:-6px -6px 16px;background:linear-gradient(135deg,#0a84ff,#5e5ce6)} .thumb.b{background:linear-gradient(135deg,#30d158,#0a84ff)} .thumb.c{background:linear-gradient(135deg,#ff9f0a,#ff375f)} .chip{display:inline-block;background:#eef2ff;color:#345;padding:3px 10px;border-radius:999px;font-size:13px;margin:2px} input,textarea{width:100%;padding:12px;border:1px solid #d2d2d7;border-radius:12px;font:inherit;margin:6px 0 14px} button{background:#0071e3;color:#fff;border:0;padding:12px 22px;border-radius:999px;font:inherit;cursor:pointer} .searchbox{max-width:640px;margin:0 auto} @media(max-width:640px){.nav{gap:18px}.hero{padding:56px 4px 40px}}"""
+def page(name,body):
+  doc=f"""<!DOCTYPE html>
+<html lang="{html.escape(lang)}"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{html.escape(name)} · {T}</title><style>{CSS}</style></head>
+<body><header><nav class="nav"><a class="brand" href="/">{T}</a>
+<a href="/">{nav[0]}</a><a href="/articles.html">{nav[1]}</a><a href="/archive.html">{labels["archive"]}</a><a href="/search.html">{labels["search"]}</a><a href="/about.html">{nav[2]}</a><a href="/contact.html">{labels["contact"]}</a></nav></header>
+<main>{body}</main>
+<footer><div class="foot"><span>{T} — {html.escape(foot)}</span>
+<a href="/">{nav[0]}</a><a href="/articles.html">{nav[1]}</a><a href="/archive.html">{labels["archive"]}</a><a href="/search.html">{labels["search"]}</a><a href="/about.html">{nav[2]}</a><a href="/contact.html">{labels["contact"]}</a></div></footer>
+</body></html>"""
+  return doc
+def cards(items=None):
+  items=arts if items is None else items
+  out=""
+  for a in items:
+    i=arts.index(a)
+    out+=f'<div class="card"><div class="thumb {["","b","c"][i%3]}" role="img" aria-label="{html.escape(CATS[i%len(CATS)])}"></div><span class="chip">{html.escape(CATS[i%len(CATS)])}</span><h3><a href="/article-{i+1}.html">{html.escape(a[0])}</a></h3><p>{html.escape(a[1])}</p><a href="/article-{i+1}.html">{read} →</a></div>'
+  return out
+os.makedirs(out,exist_ok=True)
+files={}
+svg='<svg viewBox="0 0 720 180" style="width:100%;max-width:720px;height:auto" role="img" aria-label="illustration"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{ACCENT}"/><stop offset="1" stop-color="{ACCENT2}"/></linearGradient></defs><rect width="720" height="180" rx="24" fill="url(#g)"/><circle cx="150" cy="90" r="46" fill="rgba(255,255,255,.85)"/><rect x="250" y="52" width="360" height="18" rx="9" fill="rgba(255,255,255,.9)"/><rect x="250" y="86" width="280" height="14" rx="7" fill="rgba(255,255,255,.65)"/><rect x="250" y="114" width="200" height="14" rx="7" fill="rgba(255,255,255,.45)"/></svg>'
+chips="".join(f'<a class="chip" href="/archive.html">{html.escape(c)}</a>' for c in CATS)
+tagchips="".join(f'<a class="chip" href="/search.html?q={html.escape(t)}">#{html.escape(t)}</a>' for t in TAGS)
+files["index.html"]=page(title,f'<section class="hero"><h1>{T}</h1><p>{html.escape(hero_sub)}</p><div style="margin-top:32px">{svg}</div></section><h2 class="sec">{labels["cats"]}</h2><p>{chips}</p><h2 class="sec">{latest}</h2><div class="grid">{cards()}</div><h2 class="sec">{labels["tags"]}</h2><p>{tagchips}</p>')
+files["articles.html"]=page(nav[1],f'<h2 class="sec" style="padding-top:40px">{latest}</h2><div class="grid">{cards()}</div>')
+for i,a in enumerate(arts):
+  paras="".join(f"<p>{html.escape(x)}</p>" for x in a[2])
+  files[f"article-{i+1}.html"]=page(a[0],f'<article class="body"><h1>{html.escape(a[0])}</h1><p>{html.escape(a[1])}</p>{paras}<p><a href="/articles.html">← {nav[1]}</a></p></article>')
+files["about.html"]=page(about_t,f'<article class="body"><h1>{about_t}</h1>'+"".join(f"<p>{html.escape(x)}</p>" for x in about)+"</article>")
+
+# 归档（按分类）/ 搜索（本地 JS 索引）/ 联系（静态表单，邮件发送）
+arch=""
+for ci,c in enumerate(CATS):
+  items=[a for i,a in enumerate(arts) if i%len(CATS)==ci]
+  arch+=f'<h2 class="sec">{html.escape(c)}</h2><div class="grid">{cards(items)}</div>'
+files["archive.html"]=page(labels["archive"],f'<h2 class="sec" style="padding-top:40px">{labels["archive"]} · {labels["all"]}</h2>'+arch)
+import json as _json
+index=[{"t":a[0],"d":a[1],"c":CATS[i%len(CATS)],"u":f"/article-{i+1}.html"} for i,a in enumerate(arts)]
+files["search.html"]=page(labels["search"],f"""<div class="searchbox" style="padding-top:48px"><h2 class="sec">{labels["search"]}</h2>
+<input id="q" type="search" placeholder="{labels["search_ph"]}" aria-label="{labels["search"]}">
+<div id="results" class="grid"></div></div>
+<script>var IDX={_json.dumps(index,ensure_ascii=False)};
+function render(q){{q=(q||"").toLowerCase();var r=IDX.filter(function(x){{return !q||(x.t+" "+x.d+" "+x.c).toLowerCase().indexOf(q)>=0}});
+document.getElementById("results").innerHTML=r.map(function(x){{return '<div class="card"><span class="chip">'+x.c+'</span><h3><a href="'+x.u+'">'+x.t+'</a></h3><p>'+x.d+'</p></div>'}}).join("")||"<p>—</p>"}}
+var q0=new URLSearchParams(location.search).get("q")||"";document.getElementById("q").value=q0;render(q0);
+document.getElementById("q").addEventListener("input",function(e){{render(e.target.value)}});</script>""")
+files["contact.html"]=page(labels["contact"],f"""<article class="body"><h1>{labels["contact"]}</h1><p>{labels["contact_note"]}</p>
+<form onsubmit="location.href='mailto:?subject='+encodeURIComponent(document.getElementById('n').value)+'&body='+encodeURIComponent(document.getElementById('m').value+'\\n\\n'+document.getElementById('e').value);return false">
+<label>{labels["name"]}<input id="n" required></label>
+<label>{labels["email"]}<input id="e" type="email" required></label>
+<label>{labels["msg"]}<textarea id="m" rows="6" required></textarea></label>
+<button type="submit">{labels["send"]}</button></form></article>""")
+for name,doc in files.items():
+  with open(os.path.join(out,name),"w",encoding="utf-8") as f: f.write(doc)
+with open(os.path.join(out,".site-version"),"w") as f: f.write(ver+"\n")
+PYEOF
+}
 # deploy_site 模板 标题 语言 -> 输出状态文字，成功返回0
 SITE_PORT=""
 deploy_site() {
   SITE_PORT=""
   local template="${1:-极简博客}" title="${2:-My Site}" lang="${3:-en-US}"
   mkdir -p "$SITE_DIR" 2>/dev/null || { echo "布置失败：无法创建网站目录 $SITE_DIR"; return 1; }
-  local etitle etemplate
-  etitle="$(html_escape "$title")"; etemplate="$(html_escape "$template")"
-  cat > "$SITE_DIR/index.html" <<EOF
-<!DOCTYPE html>
-<html lang="$(html_escape "$lang")"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>$etitle</title>
-<style>body{font-family:-apple-system,'Segoe UI',sans-serif;margin:0;color:#1d1d1f;background:#f5f5f7}
-main{max-width:720px;margin:0 auto;padding:64px 24px}h1{font-size:40px}
-.card{background:#fff;border-radius:18px;padding:28px;box-shadow:0 4px 24px rgba(0,0,0,.06)}
-.meta{color:#6e6e73}</style></head>
-<body><main><div class="card"><h1>$etitle</h1>
-<p class="meta">$etemplate</p><p>Welcome.</p></div></main></body></html>
-EOF
+  if command -v python3 >/dev/null 2>&1; then
+    generate_site "$template" "$title" "$lang" || { echo "布置失败：网站文件生成失败"; return 1; }
+  else
+    echo "布置失败：本机没有 python3，无法生成网站"; return 1
+  fi
   [ -s "$SITE_DIR/index.html" ] || { echo "布置失败：网站文件写入失败"; return 1; }
   # 轻量静态服务：网站端口只用 60000 以上（60000 以下留给节点，
   # 绝不用 80/8080 等低端口）。从随机起点在 60001~65535 里顺序
@@ -432,17 +619,17 @@ for c in d.get("commands") or []:
     if c.get("type")!="site_deploy": continue
     try: p=json.loads(c.get("payload") or "{}")
     except Exception: p={}
-    print("\t".join([str(c.get("id","")),str(p.get("template","")),str(p.get("title","")),str(p.get("language","en-US")),str(p.get("site_port","")),str(p.get("tunnel_token","")),str(p.get("tunnel_hostname","")),str(p.get("tunnel_note",""))]))
+    print("\t".join([str(c.get("id","")),str(p.get("template","")),str(p.get("title","")),str(p.get("language","en-US")),str(p.get("site_port","")),str(p.get("tunnel_token","")),str(p.get("tunnel_hostname","")),str(p.get("tunnel_note","")),str(p.get("site_seed","0"))]))
 ' 2>/dev/null)"
   else
     lines="$(printf '%s' "$resp" | grep -o '"id":"[^"]*"' | head -1 | sed 's/"id":"//;s/"$//')	极简博客	My Site	en-US"
   fi
   [ -n "$lines" ] || return 1
-  local id template title lang status ok sport_pref ttoken thost tnote
-  while IFS="$(printf '\t')" read -r id template title lang sport_pref ttoken thost tnote; do
+  local id template title lang status ok sport_pref ttoken thost tnote sseed
+  while IFS="$(printf '\t')" read -r id template title lang sport_pref ttoken thost tnote sseed; do
     [ -n "$id" ] || continue
     echo "执行网站布置：模板 ${template:-极简博客}，标题 ${title:-My Site}，语言 ${lang:-en-US}"
-    if status="$(deploy_site "$template" "$title" "$lang" "$sport_pref")"; then ok=true; else ok=false; fi
+    if status="$(SITE_SEED="${sseed:-0}" deploy_site "$template" "$title" "$lang" "$sport_pref")"; then ok=true; else ok=false; fi
     local sport0; sport0="$(printf '%s' "$status" | sed -n 's/.*端口 \([0-9]*\).*/\1/p' | head -1)"
     if [ "$ok" = "true" ] && [ -n "$ttoken" ] && [ -n "$sport0" ]; then
       local tstatus
@@ -453,7 +640,7 @@ for c in d.get("commands") or []:
     load_ip_cache
     surl=""; if [ -n "$thost" ]; then surl="https://$thost/"; elif [ -n "$sport" ] && [ -n "${PUBLIC_IP:-$CACHED_PUBLIC_IP}" ]; then
       if [ "$sport" = "80" ]; then surl="http://${PUBLIC_IP:-$CACHED_PUBLIC_IP}/"; else surl="http://${PUBLIC_IP:-$CACHED_PUBLIC_IP}:$sport/"; fi; fi
-    queue_result "{\"id\":\"$(json_escape "$id")\",\"ok\":$ok,\"result\":\"$(json_escape "$status")\",\"site_status\":\"$(json_escape "$status")\",\"site_port\":${sport:-null},\"site_url\":\"$(json_escape "$surl")\"}"
+    queue_result "{\"id\":\"$(json_escape "$id")\",\"ok\":$ok,\"result\":\"$(json_escape "$status")\",\"site_status\":\"$(json_escape "$status")\",\"site_port\":${sport:-null},\"site_url\":\"$(json_escape "$surl")\",\"site_version\":$SITE_TEMPLATE_VERSION}"
     echo "$status"
   done <<EOF
 $lines
@@ -580,12 +767,13 @@ run_local_tasks() {
       traffic_job) [ "$TRAFFIC_ENABLED" = "1" ] || continue ;;
     esac
     if run_task "$type"; then
-      queue_result "{\"id\":\"\",\"ok\":true,\"result\":\"$type done $(beijing_now)\"}"
+      queue_result "{\"id\":\"\",\"type\":\"$type\",\"ok\":true,\"result\":\"$type done $(beijing_now)\"}"
     else
-      queue_result "{\"id\":\"\",\"ok\":false,\"result\":\"$type failed $(beijing_now)\"}"
+      queue_result "{\"id\":\"\",\"type\":\"$type\",\"ok\":false,\"result\":\"$type failed $(beijing_now)\"}"
     fi
     ran=$((ran + 1))
   done
+  mkdir -p "$INSTALL_DIR"; printf '%s 跑完 %s 项本地任务（网站自检/开发/流量）' "$(beijing_now)" "$ran" > "$LAST_TASK_FILE"
   echo "本地任务跑完 $ran 项（UTC 月账期 $(utc_month_key)），现在同步一次送结果。"
   sync_once task_end || true
 }
