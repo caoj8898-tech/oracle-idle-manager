@@ -539,7 +539,7 @@ export default {
             numOrNull(b.net_up_mbps), numOrNull(b.net_down_mbps), m.id).run();
       }
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.31',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.32',
         config: {
           site_enabled: !!fresh.site_enabled, dev_enabled: !!fresh.dev_enabled,
           traffic_enabled: !!fresh.traffic_enabled, monitor_enabled: !!fresh.monitor_enabled,
@@ -672,7 +672,7 @@ export default {
         const reportedVer = sanitizeOsText(b.agent_version, 20) || cur.agent_version || '';
         if (quota.monitor_on && cur.site_enabled
           && String(cur.site_status || '').includes('未启动服务')
-          && reportedVer !== 'v1.0.31') {
+          && reportedVer !== 'v1.0.32') {
           const existing = await env.DB.prepare(
             "SELECT id FROM tasks WHERE machine_id=? AND type='site_deploy' AND status IN ('pending','dispatched') LIMIT 1"
           ).bind(m.id).first();
@@ -759,7 +759,7 @@ export default {
       const commands = await dispatchCommands(env, m, quota.monitor_on);
       const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.31',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.32',
         config: {
           timezone: normalizeTimezone(fresh.timezone),
           timer_calendar: timerCalendarLines(fresh.timezone),
@@ -823,7 +823,7 @@ export default {
       const regions = groupMachinesByRegion(views, regionOrder)
         .map((g) => ({ key: g.key, provider: g.provider, name: g.name, name_en: g.name_en, code: g.code, country: g.country,
           machine_ids: g.machines.map((x) => x.id) }));
-      return json({ version: 'v1.0.31', app_name: await appName(env), machines: views, regions,
+      return json({ version: 'v1.0.32', app_name: await appName(env), machines: views, regions,
         region_order: regionOrder, quota: await quotaState(env),
         tunnel_auto: await (async () => { const tc = await tunnelConfig(env, url.hostname);
           const s = await allSettings(env);

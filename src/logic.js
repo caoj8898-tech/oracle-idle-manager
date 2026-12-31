@@ -133,7 +133,8 @@ export function trafficPlan({ machineId, monthOutGB = 0, now = new Date(), targe
     todayFactor: factor, todayBudgetGB: todayBudget,
     todayKind: factor <= 0.45 ? '安静日' : factor >= 1.8 ? '爆发日' : '常规日',
     randomStartUtc: `${String(Math.floor(startMinUtc / 60)).padStart(2, '0')}:${String(startMinUtc % 60).padStart(2, '0')}`,
-    randomDurationMin: Math.round(20 + r2 * 130),
+    randomDurationMin: Math.round(todayBudget * 8000 / (15 + r3 * 25) / 60), // 时长由今日预算/限速推导
+    sessionBudgetGB: Math.round(todayBudget / 5 * 100) / 100, // 5个窗口均分，错过窗口由小管家按剩余窗口补
     randomSpeedMbps: Math.round((15 + r3 * 25) * 10) / 10, // 15~40Mbps，留网站余量
     checkpoints,
     note: used >= target ? '已达月目标，停大任务'

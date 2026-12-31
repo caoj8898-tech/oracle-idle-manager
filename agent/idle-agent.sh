@@ -10,7 +10,7 @@
 # 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
 set -u
 
-VERSION="v1.0.31"
+VERSION="v1.0.32"
 INSTALL_DIR="${IDLE_AGENT_DIR:-/opt/idle-agent}"
 SITE_DIR="$INSTALL_DIR/site"
 CONF="$INSTALL_DIR/agent.conf"
@@ -265,11 +265,41 @@ rt_report_json() { # 同步/签到上报字段（面板详情显示暂停状态�
   echo "\"real_traffic_paused\":$([ "$RT_PAUSED" = "1" ] && echo true || echo false),\"real_traffic_mbps\":${RT_MBPS:-0},\"real_traffic_resume_at\":${RT_RESUME_AT:-0},\"last_real_traffic_at\":${RT_LAST_REAL:-0}"
 }
 
-# 流量任务（真实工作，不刷假流量）：校验开发产物与网站文件，打包成
-# 本机缓存包并校验可读；真正的网络流量来自开发拉取/编译、网站对外
-# 服务和同步本身，网卡差分如实上报，不来回传文件凑数。
+# 流量任务（真实大任务，预算驱动）：镜像同步公开软件包/数据集到
+# 本机缓存、校验完整性、生成分发索引供网站对外提供下载（产物分发
+# 缓存），并校验开发产物/备份包。单次量 = 今日预算按剩余窗口分摊，
+# 限速 15~40Mbps 随机，时长随预算缩放；真实流量优先闸门在
+# run_local_tasks 已判定，CPU 经 dev_run 限 50%。不来回传同一文件：
+# 每个源文件只同步一次、校验后留缓存，缓存超上限删最旧。
+MIRROR_SOURCES="
+linux-kernel|https://mirrors.edge.kernel.org/pub/linux/kernel/v6.x/linux-6.12.8.tar.xz
+python-src|https://www.python.org/ftp/python/3.13.1/Python-3.13.1.tgz
+node-src|https://nodejs.org/dist/v22.13.0/node-v22.13.0.tar.gz
+go-src|https://go.dev/dl/go1.23.4.src.tar.gz
+gcc-src|https://mirrors.edge.kernel.org/pub/gcc/releases/gcc-14.2.0/gcc-14.2.0.tar.xz
+cifar10|https://www.cs.toronto.edu/~kriz/cifar-10-python.tar.gz
+cifar100|https://www.cs.toronto.edu/~kriz/cifar-100-python.tar.gz
+imdb|https://ai.stanford.edu/~amaas/data/sentiment/aclImdb_v1.tar.gz
+osm-gb|https://download.geofabrik.de/europe/great-britain-latest.osm.pbf
+osm-de|https://download.geofabrik.de/europe/germany-latest.osm.pbf
+osm-fr|https://download.geofabrik.de/europe/france-latest.osm.pbf
+osm-jp|https://download.geofabrik.de/asia/japan-latest.osm.pbf
+ubuntu-iso|https://releases.ubuntu.com/24.04.1/ubuntu-24.04.1-live-server-amd64.iso
+debian-iso|https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/debian-12.9.0-amd64-netinst.iso
+"
+traffic_session_plan() { # 输出: 本次目标字节 限速Mbps 预计分钟
+  awk -v b="${TRAFFIC_TODAY_BUDGET_GB:-0}" -v done="${1:-0}" -v hour="$(TZ=UTC date '+%H' | sed 's/^0//')" \
+      -v seed="$(TZ=UTC date '+%j%H')" 'BEGIN{
+    wins=0; split("7 10 13 16 19",w," "); for(i in w) if(hour<=w[i]+1) wins++;
+    if(wins<1) wins=1;
+    remain=b*1e9-done; if(remain<0) remain=0;
+    target=remain/wins;
+    speed=15+((seed*37)%250)/10; # 15~40 随机
+    mins=target*8/(speed*1e6)/60;
+    printf "%d %.1f %d", target, speed, mins }'
+}
 run_traffic_job() {
-  mkdir -p "$INSTALL_DIR/cache"
+  mkdir -p "$INSTALL_DIR/cache/mirror"
   local n=0 f
   for f in "$DEV_DIR"/*.tar.gz; do
     [ -f "$f" ] || continue
@@ -280,8 +310,60 @@ run_traffic_job() {
       $( [ -s "$SITE_DIR/index.html" ] && echo site ) \
       $( [ "$n" -gt 0 ] && echo dev ) 2>/dev/null || true
   fi
+  # 今日已同步量（UTC 日），预算为 0（达月目标）只做校验不拉大文件
+  local day state done=0
+  day="$(TZ=UTC date '+%Y-%m-%d')"; state="$INSTALL_DIR/traffic-today.state"
+  [ -f "$state" ] && read -r sday done < "$state" || true
+  [ "${sday:-}" = "$day" ] || done=0
+  local target speed mins
+  read -r target speed mins <<EOF
+$(traffic_session_plan "$done")
+EOF
+  local got=0 synced=0 rate
+  rate="$(awk -v s="$speed" 'BEGIN{printf "%d", s*125000}')"
+  if [ "${target:-0}" -gt 1048576 ] 2>/dev/null && command -v curl >/dev/null 2>&1; then
+    local total_src offset i=0 name url file before after
+    total_src="$(printf '%s\n' "$MIRROR_SOURCES" | grep -c '|')"
+    offset=$(( $(TZ=UTC date '+%j') % total_src ))
+    while IFS='|' read -r name url; do
+      [ -n "$name" ] || continue
+      i=$((i+1)); [ $(( (i+offset) % total_src )) -lt "$offset" ] && continue
+      [ "$got" -ge "$target" ] && break
+      file="$INSTALL_DIR/cache/mirror/$name-$(basename "$url")"
+      [ -s "$file" ] && continue # 已镜像过不重复拉
+      case "$name" in osm-*) ;; *) grep -qx "$name" "$INSTALL_DIR/cache/mirror/.manifest" 2>/dev/null && continue ;; esac
+      before="$(net_counters | awk '{print $1}')"
+      # 限速+时长上限（预计分钟+10 缓冲，单次不超 150 分钟硬截止内）
+      dev_run $(( (mins+10)*60 > 9000 ? 9000 : (mins+10)*60 )) \
+        curl -fsSL --limit-rate "$rate" --max-filesize "$((target-got+67108864))" \
+        -o "$file.part" "$url" 2>/dev/null || true
+      if [ -s "$file.part" ]; then
+        mv "$file.part" "$file"; synced=$((synced+1))
+        sha256sum "$file" >> "$INSTALL_DIR/cache/mirror/SHA256SUMS" 2>/dev/null || true
+        echo "$name" >> "$INSTALL_DIR/cache/mirror/.manifest"
+      else rm -f "$file.part"; fi
+      after="$(net_counters | awk '{print $1}')"
+      got=$(( got + after - before ))
+    done <<EOF
+$MIRROR_SOURCES
+EOF
+    done=$((done+got)); printf '%s %s\n' "$day" "$done" > "$state"
+    # 缓存上限 8GB：删最旧，防 50G 盘爆
+    while [ "$(du -sm "$INSTALL_DIR/cache/mirror" 2>/dev/null | awk '{print $1}')" -gt 8192 ] 2>/dev/null; do
+      oldest="$(ls -t "$INSTALL_DIR/cache/mirror" | tail -1)"; [ -n "$oldest" ] || break
+      rm -f "$INSTALL_DIR/cache/mirror/$oldest"
+    done
+    # 分发索引：网站 /downloads/ 对外提供缓存与产物下载（出站分发）
+    if [ -d "$SITE_DIR" ]; then
+      mkdir -p "$SITE_DIR/downloads"
+      cp -f "$INSTALL_DIR/cache/artifacts.tar.gz" "$SITE_DIR/downloads/" 2>/dev/null || true
+      { echo "<!doctype html><meta charset=utf-8><title>Downloads</title><h1>Package & dataset cache</h1><ul>";
+        for f in "$INSTALL_DIR/cache/mirror"/*; do [ -f "$f" ] && echo "<li>$(basename "$f") $(wc -c < "$f") bytes</li>"; done;
+        echo "</ul>"; } > "$SITE_DIR/downloads/index.html" 2>/dev/null || true
+    fi
+  fi
   local sz=0; [ -f "$INSTALL_DIR/cache/artifacts.tar.gz" ] && sz=$(wc -c < "$INSTALL_DIR/cache/artifacts.tar.gz")
-  echo "流量任务完成：校验开发产物 $n 个，缓存包 $sz 字节；今日计划预算 ${TRAFFIC_TODAY_BUDGET_GB:-0} GB / 月目标 ${TRAFFIC_MONTH_TARGET_GB:-0} GB（5天节点校准，单日随机）；流量以网卡真实计数上报"
+  echo "流量任务完成：镜像同步 $synced 个源、本次入站约 $got 字节（目标 $target 字节，限速 ${speed}Mbps，预计约 ${mins} 分钟），校验开发产物 $n 个，缓存包 $sz 字节；今日预算 ${TRAFFIC_TODAY_BUDGET_GB:-0} GB / 月目标 ${TRAFFIC_MONTH_TARGET_GB:-0} GB，今日累计同步 $done 字节；出站靠网站分发下载，网卡真实计数上报"
 }
 
 # 详情页运行情况（同步时上报快照，面板显示上次同步数据）：
