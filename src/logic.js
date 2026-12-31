@@ -43,14 +43,22 @@ function hashSeed(str) {
 
 export function monthlyTargetGB(machineId, yearMonth) {
   const r = hashSeed(`${machineId}:${yearMonth}`);
-  return Math.round(500 + r * 500); // 500~1000
+  return Math.round(500 + r * 500); // 系统默认：500~1000 随机
+}
+// 每台月目标：系统默认（随机 500~1000GB）或手动调整 GB 值。
+// 手动值存 machines.traffic_target_gb，空=系统默认；保存后规划器
+// 立刻按新目标重算（剩余目标/剩余天数），月底前跑完。
+export function normalizeTrafficTargetGB(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 1 && n <= 10000 ? n : undefined; // undefined=非法
 }
 
 // 每日计划：不平均分。工作日/周末权重不同，每天再乘一个确定性随机因子，
 // 最后归一化，保证全月计划总和等于月目标。
-export function dailyPlanGB(machineId, year, month) {
+export function dailyPlanGB(machineId, year, month, targetGB = null) {
   const ym = `${year}-${String(month).padStart(2, '0')}`;
-  const target = monthlyTargetGB(machineId, ym);
+  const target = normalizeTrafficTargetGB(targetGB) ?? monthlyTargetGB(machineId, ym);
   const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
   const weights = [];
   for (let d = 1; d <= days; d++) {
@@ -85,7 +93,8 @@ export function dailyTrafficFactor(machineId, ym, day) {
 export function trafficPlan({ machineId, monthOutGB = 0, now = new Date(), targetGB = null }) {
   const utc = utcMonthParts(now);
   const ym = utcMonthKey(now);
-  const target = targetGB ?? monthlyTargetGB(machineId, ym);
+  const systemTarget = monthlyTargetGB(machineId, ym);
+  const target = normalizeTrafficTargetGB(targetGB) ?? systemTarget;
   const daysInMonth = new Date(Date.UTC(utc.year, utc.month, 0)).getUTCDate();
   const used = Math.max(0, Number(monthOutGB) || 0);
   const remain = Math.max(0, target - used);
@@ -94,7 +103,7 @@ export function trafficPlan({ machineId, monthOutGB = 0, now = new Date(), targe
   const segStart = Math.floor((utc.day - 1) / 5) * 5 + 1;
   const segEnd = Math.min(daysInMonth, segStart + 4);
   // 本 5 天段计划累计（按原日计划权重）vs 实际，偏差决定后续加减。
-  const plan = dailyPlanGB(machineId, utc.year, utc.month);
+  const plan = dailyPlanGB(machineId, utc.year, utc.month, target);
   const plannedToSegEnd = plan.slice(0, segEnd).reduce((a, b) => a + b, 0);
   const plannedToToday = plan.slice(0, utc.day).reduce((a, b) => a + b, 0);
   const factor = dailyTrafficFactor(machineId, ym, utc.day);
@@ -113,7 +122,8 @@ export function trafficPlan({ machineId, monthOutGB = 0, now = new Date(), targe
       isCurrent: utc.day >= s && utc.day <= e, isPast: utc.day > e });
   }
   return {
-    utcMonth: ym, targetGB: target, usedGB: Math.round(used * 1000) / 1000,
+    utcMonth: ym, targetGB: target, systemTargetGB: systemTarget,
+    targetMode: normalizeTrafficTargetGB(targetGB) ? 'manual' : 'system', usedGB: Math.round(used * 1000) / 1000,
     remainGB: Math.round(remain * 10) / 10, daysInMonth, todayDay: utc.day,
     segment: { fromDay: segStart, toDay: segEnd },
     plannedToTodayGB: Math.round(plannedToToday * 10) / 10,
@@ -132,18 +142,18 @@ export function trafficPlan({ machineId, monthOutGB = 0, now = new Date(), targe
   };
 }
 // 模拟整月执行规划器（每天按预算跑、5 天节点校准），验证收敛与不规律。
-export function simulateTrafficMonth(machineId, year, month, efficiency = 1) {
+export function simulateTrafficMonth(machineId, year, month, efficiency = 1, targetGB = null) {
   const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
   let used = 0; const daily = [];
   for (let d = 1; d <= days; d++) {
-    const plan = trafficPlan({ machineId, monthOutGB: used,
+    const plan = trafficPlan({ machineId, monthOutGB: used, targetGB,
       now: new Date(Date.UTC(year, month - 1, d, 12)) });
     const run = Math.min(plan.todayBudgetGB * efficiency,
       Math.max(0, plan.targetGB - used));
     daily.push(Math.round(run * 10) / 10); used += run;
   }
   return { daily, totalGB: Math.round(used * 10) / 10,
-    targetGB: monthlyTargetGB(machineId, `${year}-${String(month).padStart(2, '0')}`) };
+    targetGB: normalizeTrafficTargetGB(targetGB) ?? monthlyTargetGB(machineId, `${year}-${String(month).padStart(2, '0')}`) };
 }
 
 // ---- 时间固定 UTC，不做时区分组/选择（Alex 2026-12-21）----
@@ -270,10 +280,10 @@ export function nextMonthResetUtc(date = new Date()) {
 }
 
 // 流量进度：已用、剩余、按 UTC 月内天数推算的应达进度、状态。
-export function trafficProgress({ machineId, monthOutGB, now = new Date() }) {
+export function trafficProgress({ machineId, monthOutGB, now = new Date(), targetGB = null }) {
   const utc = utcMonthParts(now);
   const ym = utcMonthKey(now);
-  const target = monthlyTargetGB(machineId, ym);
+  const target = normalizeTrafficTargetGB(targetGB) ?? monthlyTargetGB(machineId, ym);
   const daysInMonth = new Date(Date.UTC(utc.year, utc.month, 0)).getUTCDate();
   const expectedByToday = target * (utc.day / daysInMonth);
   const used = Math.max(0, Number(monthOutGB) || 0);
@@ -1059,4 +1069,21 @@ export function diskSpecGB(totalGB){
   const specs=[10,20,25,30,40,50,60,80,100,120,150,200,250,300,400,500,600,800,1000,1500,2000,4000];
   let best=specs[0]; for(const x of specs) if(Math.abs(x-v)<Math.abs(best-v)) best=x;
   return Math.abs(best-v)/v<=0.15?best:Math.round(v);
+}
+
+// 真实流量优先判定（与小管家 real_traffic_sample 同口径）：
+// 非自有任务流量平均速率超阈值 -> 暂停计划开发/流量任务；
+// 真实流量停止后安静满 30 分钟才恢复，期间再超阈值重新计时。
+export const REAL_TRAFFIC_THRESHOLD_MBPS = 1;
+export const REAL_TRAFFIC_QUIET_SEC = 1800;
+export function realTrafficDecision({ mbps = 0, nowEpoch = 0, lastRealEpoch = 0, paused = false,
+  thresholdMbps = REAL_TRAFFIC_THRESHOLD_MBPS, quietSec = REAL_TRAFFIC_QUIET_SEC } = {}) {
+  const rate = Math.max(0, Number(mbps) || 0);
+  const now = Number(nowEpoch) || 0;
+  let lastReal = Number(lastRealEpoch) || 0;
+  let isPaused = !!paused;
+  if (rate > thresholdMbps) { lastReal = now; isPaused = true; }
+  else if (isPaused && lastReal > 0 && now - lastReal >= quietSec) isPaused = false;
+  return { paused: isPaused, lastRealEpoch: lastReal,
+    resumeAtEpoch: isPaused && lastReal > 0 ? lastReal + quietSec : 0 };
 }

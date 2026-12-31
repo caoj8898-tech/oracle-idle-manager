@@ -10,7 +10,7 @@
 # 不刷假流量、不来回传文件凑数、不随机克隆热门仓库。
 set -u
 
-VERSION="v1.0.29"
+VERSION="v1.0.30"
 INSTALL_DIR="${IDLE_AGENT_DIR:-/opt/idle-agent}"
 SITE_DIR="$INSTALL_DIR/site"
 CONF="$INSTALL_DIR/agent.conf"
@@ -22,6 +22,8 @@ SYNC_STATE="$INSTALL_DIR/sync-state"   # 北京时间日期 + 今天已同步次
 COUNTRY_FILE="$INSTALL_DIR/detected-country" # 旧版国家缓存（兼容读取）
 IP_STATE_FILE="$INSTALL_DIR/public-ip-state" # 上次公网 IP + 识别国家 + 检查时间
 NET_STATE_FILE="$INSTALL_DIR/net-counters.state" # 网卡流量差分基线/今日/本月累计（字节）
+RT_STATE_FILE="$INSTALL_DIR/real-traffic.state" # 真实流量优先：上次采样基线/最近真实流量时间/暂停状态
+OWN_TASK_FLAG="$INSTALL_DIR/own-task.running" # 自有开发/流量任务运行标记（其流量不算真实流量）
 PROC_NET_DEV="${IDLE_PROC_NET_DEV:-/proc/net/dev}"
 SYSTEMD_DIR="${IDLE_SYSTEMD_DIR:-/etc/systemd/system}"
 PANEL_URL=""
@@ -167,6 +169,101 @@ EOF
   printf '%s %s %s %s %s %s %s %s\n' "$day" "$month" "$rx" "$tx" "$drx" "$dtx" "$mrx" "$mtx" > "$NET_STATE_FILE"
   awk -v a="$dtx" -v b="$drx" -v c="$mtx" 'BEGIN{printf "%.3f %.3f %.3f", a/1e9, b/1e9, c/1e9}'
 }
+
+# ---------- 真实流量优先（节点/网站有人用时让路）----------
+# 每次签到按间隔采样网卡累计字节算平均速率；本地任务开始前再
+# 短探一次即时速率。非自有任务流量超过阈值（默认 1 Mbps）就
+# 判定有真实流量（节点转发/网站访问等），暂停计划的开发/流量
+# 任务；真实流量停止后还要安静满 30 分钟才恢复，期间再超阈值
+# 重新计时。自有任务流量靠标记区分：任务运行期间采样只更新
+# 基线不判定，任务结束把基线重置到结束时刻计数，任务自己产生
+# 的流量不会被误判成真实流量。网站自检/签到/同步不受影响。
+RT_THRESHOLD_MBPS="${IDLE_REAL_TRAFFIC_MBPS:-1}"
+RT_QUIET_SEC=1800
+RT_PAUSED=0; RT_MBPS="0"; RT_LAST_REAL=0; RT_RESUME_AT=0
+now_epoch() { echo "${IDLE_NOW_EPOCH:-$(date +%s)}"; }
+rt_load_state() { # 输出: 上次rx 上次tx 上次采样epoch 最近真实epoch 暂停标记
+  local a="" b="" c="" d="" e=""
+  [ -f "$RT_STATE_FILE" ] && read -r a b c d e < "$RT_STATE_FILE" || true
+  echo "${a:-0} ${b:-0} ${c:-0} ${d:-0} ${e:-0}"
+}
+rt_save_state() { # rt_save_state rx tx ts last_real paused
+  mkdir -p "$INSTALL_DIR"
+  printf '%s %s %s %s %s\n' "$1" "$2" "$3" "$4" "$5" > "$RT_STATE_FILE"
+  RT_LAST_REAL="$4"; RT_PAUSED="$5"
+  if [ "$5" = "1" ]; then RT_RESUME_AT=$(( $4 + RT_QUIET_SEC )); else RT_RESUME_AT=0; fi
+}
+# 采样一次并更新状态。判定口径与面板 logic.js realTrafficDecision 一致。
+real_traffic_sample() {
+  local rx tx now lrx ltx lts last_real paused inc dt
+  read -r rx tx <<EOF
+$(net_counters)
+EOF
+  rx="${rx:-0}"; tx="${tx:-0}"; now="$(now_epoch)"
+  read -r lrx ltx lts last_real paused <<EOF
+$(rt_load_state)
+EOF
+  RT_MBPS="0"
+  if [ -f "$OWN_TASK_FLAG" ]; then
+    # 自有任务在跑：只挪基线，不判定（任务流量不是真实流量）。
+    rt_save_state "$rx" "$tx" "$now" "$last_real" "$paused"; return 0
+  fi
+  if [ "${lts:-0}" -gt 0 ] 2>/dev/null && [ "$now" -gt "$lts" ] 2>/dev/null; then
+    dt=$((now - lts))
+    if [ "$rx" -ge "$lrx" ] 2>/dev/null; then inc=$((rx - lrx)); else inc=$rx; fi
+    if [ "$tx" -ge "$ltx" ] 2>/dev/null; then inc=$((inc + tx - ltx)); else inc=$((inc + tx)); fi
+    RT_MBPS="$(awk -v b="$inc" -v dt="$dt" 'BEGIN{printf "%.3f", b*8/dt/1000000}')"
+    if [ "$dt" -lt 60 ] && [ "${RT_FORCE_JUDGE:-0}" != "1" ]; then
+      # 间隔太短（签到后紧跟同步等）速率噪声大：不判定、不挪基线，
+      # 流量攒到下一次采样一起算；只检查安静满30分钟恢复。
+      if [ "$paused" = "1" ] && [ "$last_real" -gt 0 ] 2>/dev/null \
+         && [ $((now - last_real)) -ge "$RT_QUIET_SEC" ]; then paused=0; fi
+      rt_save_state "$lrx" "$ltx" "$lts" "$last_real" "$paused"; return 0
+    fi
+    if awk -v m="$RT_MBPS" -v t="$RT_THRESHOLD_MBPS" 'BEGIN{exit !(m>t)}'; then
+      last_real="$now"; paused=1
+    elif [ "$paused" = "1" ] && [ $((now - last_real)) -ge "$RT_QUIET_SEC" ]; then
+      paused=0
+    fi
+  elif [ "$paused" = "1" ] && [ "$last_real" -gt 0 ] 2>/dev/null \
+       && [ $((now - last_real)) -ge "$RT_QUIET_SEC" ]; then
+    paused=0
+  fi
+  rt_save_state "$rx" "$tx" "$now" "$last_real" "$paused"
+}
+# 本地任务开始前短探即时速率（默认 5 秒窗口）：签到间隔平均
+# 可能漏掉刚开始的真实流量，探一次再决定跑不跑计划任务。
+real_traffic_probe() {
+  local probe="${IDLE_RT_PROBE_SEC:-5}"
+  real_traffic_sample
+  [ "$RT_PAUSED" = "1" ] && return 0
+  case "$probe" in ''|*[!0-9]*) probe=5 ;; esac
+  [ "$probe" -gt 0 ] || return 0
+  sleep "$probe"
+  RT_FORCE_JUDGE=1 real_traffic_sample
+}
+# 计划任务闸门：暂停中返回 1（不跑开发/流量任务）。
+real_traffic_gate() {
+  real_traffic_probe
+  [ "$RT_PAUSED" != "1" ]
+}
+own_task_begin() { mkdir -p "$INSTALL_DIR"; : > "$OWN_TASK_FLAG"; }
+own_task_end() {
+  rm -f "$OWN_TASK_FLAG"
+  # 基线重置到任务结束计数：任务流量不进真实流量判定。
+  local rx tx lrx ltx lts last_real paused
+  read -r rx tx <<EOF
+$(net_counters)
+EOF
+  read -r lrx ltx lts last_real paused <<EOF
+$(rt_load_state)
+EOF
+  rt_save_state "${rx:-0}" "${tx:-0}" "$(now_epoch)" "$last_real" "$paused"
+}
+rt_report_json() { # 同步/签到上报字段（面板详情显示暂停状态）
+  echo "\"real_traffic_paused\":$([ "$RT_PAUSED" = "1" ] && echo true || echo false),\"real_traffic_mbps\":${RT_MBPS:-0},\"real_traffic_resume_at\":${RT_RESUME_AT:-0},\"last_real_traffic_at\":${RT_LAST_REAL:-0}"
+}
+
 # 流量任务（真实工作，不刷假流量）：校验开发产物与网站文件，打包成
 # 本机缓存包并校验可读；真正的网络流量来自开发拉取/编译、网站对外
 # 服务和同步本身，网卡差分如实上报，不来回传文件凑数。
@@ -304,8 +401,9 @@ EOF
   PUBLIC_IP=""; IP_CHANGED=0; COUNTRY_CHECK_OK=0
   load_ip_cache; DETECTED_COUNTRY="$CACHED_COUNTRY"
   if [ "$event" = "install" ] || [ "$want_recheck" = "recheck" ] || [ "$RECHECK_COUNTRY" = "1" ]; then check_public_ip_country; recheck_done=1; fi
+  real_traffic_sample
   results="$(queued_results_json)"
-  body="{\"event\":\"$event\",\"agent_version\":\"$VERSION\",\"arch\":\"$arch\",\"cpu_cores\":$cpu,\"ram_mb\":$ram,\"os_pretty\":\"$os_pretty\",\"kernel\":\"$kernel\",\"detected_country\":\"$DETECTED_COUNTRY\",\"public_ip\":\"$PUBLIC_IP\",\"ip_changed\":$([ "$IP_CHANGED" = 1 ] && echo true || echo false),\"country_check_ok\":$([ "$COUNTRY_CHECK_OK" = 1 ] && echo true || echo false),\"country_recheck_done\":$([ "$recheck_done" = 1 ] && echo true || echo false),\"today_up_gb\":$up,\"today_down_gb\":$down,\"month_out_gb\":$month,\"cpu_percent\":${cpu_pct:-null},\"mem_used_mb\":${mem_used:-null},\"disk_used_gb\":${disk_used:-null},\"disk_total_gb\":${disk_total:-null},\"load_avg\":${load_avg:-null},\"uptime_days\":${uptime_days:-null},\"utc_month\":\"$(utc_month_key)\",\"site_version\":$(site_version_local),\"timer_enabled\":$(timer_enabled),\"timer_next_run\":\"$(json_escape "$(timer_field NextElapseUSecRealtime)")\",\"timer_last_run\":\"$(json_escape "$(timer_field LastTriggerUSec)")\",\"last_task_result\":\"$(json_escape "$(cat "$LAST_TASK_FILE" 2>/dev/null)")\",\"task_results\":[$results]}"
+  body="{\"event\":\"$event\",\"agent_version\":\"$VERSION\",\"arch\":\"$arch\",\"cpu_cores\":$cpu,\"ram_mb\":$ram,\"os_pretty\":\"$os_pretty\",\"kernel\":\"$kernel\",\"detected_country\":\"$DETECTED_COUNTRY\",\"public_ip\":\"$PUBLIC_IP\",\"ip_changed\":$([ "$IP_CHANGED" = 1 ] && echo true || echo false),\"country_check_ok\":$([ "$COUNTRY_CHECK_OK" = 1 ] && echo true || echo false),\"country_recheck_done\":$([ "$recheck_done" = 1 ] && echo true || echo false),\"today_up_gb\":$up,\"today_down_gb\":$down,\"month_out_gb\":$month,\"cpu_percent\":${cpu_pct:-null},\"mem_used_mb\":${mem_used:-null},\"disk_used_gb\":${disk_used:-null},\"disk_total_gb\":${disk_total:-null},\"load_avg\":${load_avg:-null},\"uptime_days\":${uptime_days:-null},\"utc_month\":\"$(utc_month_key)\",\"site_version\":$(site_version_local),\"timer_enabled\":$(timer_enabled),\"timer_next_run\":\"$(json_escape "$(timer_field NextElapseUSecRealtime)")\",\"timer_last_run\":\"$(json_escape "$(timer_field LastTriggerUSec)")\",\"last_task_result\":\"$(json_escape "$(cat "$LAST_TASK_FILE" 2>/dev/null)")\",$(rt_report_json),\"task_results\":[$results]}"
   resp="$(curl -fsS -X POST -H "Authorization: Bearer $AGENT_TOKEN" \
     -H 'content-type: application/json' -d "$body" "$PANEL_URL/api/agent/sync")" || {
     echo "同步失败，结果保留在本地队列，本地任务不受影响。"
@@ -349,8 +447,9 @@ checkin_once() {
   local round=0 results body resp
   while [ "$round" -lt 3 ]; do
     round=$((round + 1))
+    real_traffic_sample
     results="$(queued_results_json)"
-    body="{\"agent_version\":\"$VERSION\",\"site_version\":$(site_version_local),\"task_results\":[$results]}"
+    body="{\"agent_version\":\"$VERSION\",\"site_version\":$(site_version_local),$(rt_report_json),\"task_results\":[$results]}"
     resp="$(curl -fsS --max-time 20 -X POST -H "Authorization: Bearer $AGENT_TOKEN" \
       -H 'content-type: application/json' -d "$body" "$PANEL_URL/api/agent/checkin")" || return 0
     : > "$QUEUE" 2>/dev/null || true
@@ -809,6 +908,17 @@ apply_config() {
 # 开发任务全自动：面板自动分配的精选项目，增量拉取（浅克隆/快进）、
 # 真编译/测试、打包并算校验，结果进队列同步回面板。单线程、低优先级，
 # AMD 1GB 也不爆内存；工具链没装就如实记录跳过，不假装成功。
+# 开发任务 CPU 上限 50%（单核的一半）+ 低优先级：节点转发优先，
+# 编译慢点没关系，不能抢节点 CPU。systemd-run 可用就用 cgroup
+# CPUQuota 硬限，不可用退回 nice 低优先级（单线程已在各命令里限）。
+dev_run() { # dev_run 超时秒 命令...
+  local t="$1"; shift
+  if command -v systemd-run >/dev/null 2>&1 && [ "$(id -u)" = "0" ]; then
+    timeout "$t" systemd-run --scope -q -p CPUQuota=50% -p Nice=10 -- "$@" 2>/dev/null
+  else
+    timeout "$t" nice -n 10 "$@"
+  fi
+}
 run_dev_projects() {
   [ -s "$DEV_PROJECTS_FILE" ] || { echo "还没拿到自动分配项目，下次同步后开始"; return 0; }
   command -v git >/dev/null 2>&1 || { echo "未装 git，开发任务跳过"; return 1; }
@@ -819,21 +929,21 @@ run_dev_projects() {
     case "$url" in https://github.com/*) ;; *) echo "跳过非 GitHub 地址 $name"; continue;; esac
     dir="$DEV_DIR/$name"
     if [ -d "$dir/.git" ]; then
-      git -C "$dir" pull --ff-only --depth 1 >/dev/null 2>&1 || { echo "$name 增量拉取失败"; fail=$((fail+1)); continue; }
+      dev_run 300 git -C "$dir" pull --ff-only --depth 1 >/dev/null 2>&1 || { echo "$name 增量拉取失败"; fail=$((fail+1)); continue; }
     else
-      git clone --depth 1 "$url" "$dir" >/dev/null 2>&1 || { echo "$name 克隆失败"; fail=$((fail+1)); continue; }
+      dev_run 600 git clone --depth 1 "$url" "$dir" >/dev/null 2>&1 || { echo "$name 克隆失败"; fail=$((fail+1)); continue; }
     fi
     local built="拉取完成"
     if [ -f "$dir/go.mod" ] && command -v go >/dev/null 2>&1; then
-      (cd "$dir" && GOFLAGS=-mod=mod GOMAXPROCS=1 timeout 900 nice -n 10 go build ./... ) >/dev/null 2>&1 && built="Go 编译成功" || built="Go 编译失败"
+      (cd "$dir" && GOFLAGS=-mod=mod GOMAXPROCS=1 dev_run 900 go build ./... ) >/dev/null 2>&1 && built="Go 编译成功" || built="Go 编译失败"
     elif [ -f "$dir/package.json" ] && command -v npm >/dev/null 2>&1; then
-      (cd "$dir" && timeout 900 nice -n 10 npm test --silent) >/dev/null 2>&1 && built="Node 测试成功" || built="Node 测试失败/无测试"
+      (cd "$dir" && dev_run 900 npm test --silent) >/dev/null 2>&1 && built="Node 测试成功" || built="Node 测试失败/无测试"
     elif [ -f "$dir/pyproject.toml" ] || [ -f "$dir/setup.py" ]; then
-      (cd "$dir" && timeout 600 nice -n 10 python3 -m compileall -q .) >/dev/null 2>&1 && built="Python 编译检查成功" || built="Python 编译检查失败"
+      (cd "$dir" && dev_run 600 python3 -m compileall -q .) >/dev/null 2>&1 && built="Python 编译检查成功" || built="Python 编译检查失败"
     elif [ -f "$dir/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
-      (cd "$dir" && timeout 1200 nice -n 10 cargo build -j 1) >/dev/null 2>&1 && built="Rust 编译成功" || built="Rust 编译失败"
+      (cd "$dir" && dev_run 1200 cargo build -j 1) >/dev/null 2>&1 && built="Rust 编译成功" || built="Rust 编译失败"
     elif [ -f "$dir/Makefile" ]; then
-      (cd "$dir" && timeout 900 nice -n 10 make -j1) >/dev/null 2>&1 && built="Make 编译成功" || built="Make 编译失败"
+      (cd "$dir" && dev_run 900 make -j1) >/dev/null 2>&1 && built="Make 编译成功" || built="Make 编译失败"
     fi
     tar -czf "$DEV_DIR/$name.tar.gz" -C "$DEV_DIR" "$name" 2>/dev/null \
       && echo "$name $built，已打包 $(sha256sum "$DEV_DIR/$name.tar.gz" 2>/dev/null | cut -c1-12)" \
@@ -869,7 +979,7 @@ run_local_tasks() {
     echo "面板已暂停（上次同步得知），本地不开始新任务。"
     return 0
   fi
-  local ran=0 type
+  local ran=0 type rt_checked=0
   for type in site_check dev_build traffic_job; do
     # 硬截止：22:30 UTC 后不再开始下一项，长任务不拖进凌晨
     # （单次任务上限 ${MAX_TASK_MINUTES} 分钟，正式执行逻辑用
@@ -883,11 +993,24 @@ run_local_tasks() {
       dev_build)   [ "$DEV_ENABLED" = "1" ] || continue ;;
       traffic_job) [ "$TRAFFIC_ENABLED" = "1" ] || continue ;;
     esac
+    # 真实流量优先：节点/网站有人用（非自有流量超阈值）时暂停
+    # 计划的开发/流量任务，真实流量停满 30 分钟才恢复。网站
+    # 自检不受影响。手动菜单跑任务是你亲自点的，不拦。
+    if [ "$type" != "site_check" ] && [ "${1:-}" != "manual" ]; then
+      if [ "$rt_checked" = "0" ]; then real_traffic_probe; rt_checked=1; fi
+      if [ "$RT_PAUSED" = "1" ]; then
+        echo "真实流量优先：检测到真实流量约 ${RT_MBPS} Mbps，暂停计划任务（$type），真实流量停止满 30 分钟后自动恢复。"
+        queue_result "{\"id\":\"\",\"type\":\"$type\",\"ok\":true,\"result\":\"真实流量优先暂停 $type（真实流量约 ${RT_MBPS} Mbps，停满30分钟恢复） $(beijing_now)\"}"
+        continue
+      fi
+    fi
+    [ "$type" = "site_check" ] || own_task_begin
     if run_task "$type"; then
       queue_result "{\"id\":\"\",\"type\":\"$type\",\"ok\":true,\"result\":\"$type done $(beijing_now)\"}"
     else
       queue_result "{\"id\":\"\",\"type\":\"$type\",\"ok\":false,\"result\":\"$type failed $(beijing_now)\"}"
     fi
+    [ "$type" = "site_check" ] || own_task_end
     ran=$((ran + 1))
   done
   mkdir -p "$INSTALL_DIR"; printf '%s 跑完 %s 项本地任务（网站自检/开发/流量）' "$(beijing_now)" "$ran" > "$LAST_TASK_FILE"
@@ -1039,6 +1162,7 @@ show_status() {
   load_ip_cache
   echo "公网 IP 国家：${CACHED_COUNTRY:-未识别到，面板按未确定处理}（上次检查 ${CACHED_CHECKED_AT:-未检查} 北京时间；普通同步不查 IP；换 IP 后点面板按钮或菜单更新 IP 记录）"
   echo "状态：$([ "$PAUSED" = "1" ] && echo '已暂停（面板总开关）' || echo '本地任务运行中')"
+  real_traffic_sample; echo "真实流量优先：$([ "$RT_PAUSED" = "1" ] && echo "暂停计划任务中（真实流量约 ${RT_MBPS} Mbps，停满30分钟恢复）" || echo "正常（最近采样 ${RT_MBPS} Mbps，阈值 ${RT_THRESHOLD_MBPS} Mbps）")"
   echo "开关（上次同步的配置）：网站 $SITE_ENABLED / 开发 $DEV_ENABLED / 流量 $TRAFFIC_ENABLED"
   echo "今天完整同步 $(syncs_today) 次（无次数上限）；自动签到每 ${CHECKIN_MINUTES:-5} 分钟一次，上次签到 $(cat "$INSTALL_DIR/last-checkin" 2>/dev/null || echo 未签到)；本地待送结果 $( [ -s "$QUEUE" ] && wc -l < "$QUEUE" || echo 0 ) 条"
   echo "北京时间：$(beijing_now)；UTC：$(utc_now)"

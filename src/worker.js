@@ -13,7 +13,7 @@ import {
   parseProjectTags, recommendProjects, LANGUAGES, normalizeLanguage, resolveLanguage,
   BUILTIN_PROJECTS, autoAssignProjects,
   windowBeijingLabel, timerCalendarLines, nextTaskRun, formatTrafficGB,
-  regionKeyOf, sanitizeRegionText, groupMachinesByRegion, diskSpecGB,
+  regionKeyOf, sanitizeRegionText, groupMachinesByRegion, diskSpecGB, realTrafficDecision, normalizeTrafficTargetGB,
 } from './logic.js';
 import { panelHtml } from './ui.js';
 import { lookupIpGeo, geoView, geoNeedsLookup, cleanIp, cleanGeoText } from './ip-geo.js';
@@ -31,6 +31,15 @@ async function sha256(text) {
 const uid = () => crypto.randomUUID();
 const numOrNull = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 const nowIso = () => new Date().toISOString();
+// 小管家上报的 epoch 秒 -> 北京时间字符串（面板统一北京时间显示）。
+const epochBeijing = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? beijingString(new Date(n * 1000)) : null; };
+// 真实流量优先状态（小管家采样判定，面板只存只显示）。
+const realTrafficFields = (b) => ({
+  paused: typeof b?.real_traffic_paused === 'boolean' ? (b.real_traffic_paused ? 1 : 0) : null,
+  mbps: numOrNull(b?.real_traffic_mbps),
+  resumeAt: epochBeijing(b?.real_traffic_resume_at),
+  lastRealAt: epochBeijing(b?.last_real_traffic_at),
+});
 
 async function setSetting(env, key, value) {
   await env.DB.prepare(
@@ -232,6 +241,10 @@ function machineView(m) {
     timer_enabled: m.timer_enabled ?? null, timer_next_run: m.timer_next_run || '',
     timer_last_run: m.timer_last_run || '', last_task_result: cleanSiteStatus(m.last_task_result || ''),
     last_checkin_at: m.last_checkin_at || '',
+    real_traffic_paused: m.real_traffic_paused ?? null,
+    real_traffic_mbps: m.real_traffic_mbps ?? null,
+    real_traffic_resume_at: m.real_traffic_resume_at || '',
+    last_real_traffic_at: m.last_real_traffic_at || '',
     checkin_interval_minutes: m.checkin_interval_minutes ?? null,
     next_task_beijing: nextTaskRun().beijing,
     cpu_percent: m.cpu_percent ?? null, mem_used_mb: m.mem_used_mb ?? null,
@@ -244,8 +257,9 @@ function machineView(m) {
     alive_frozen: alive ? alive.frozen : false,
     speed_label: profile.label,
     speed_cap_mbps: clampSpeedCap(m.account_type, m.arch || 'AMD', m.speed_cap_mbps),
-    progress: trafficProgress({ machineId: m.id, monthOutGB: m.month_out_gb }),
-    traffic_plan: trafficPlan({ machineId: m.id, monthOutGB: m.month_out_gb }),
+    traffic_target_gb: m.traffic_target_gb ?? null,
+    progress: trafficProgress({ machineId: m.id, monthOutGB: m.month_out_gb, targetGB: m.traffic_target_gb }),
+    traffic_plan: trafficPlan({ machineId: m.id, monthOutGB: m.month_out_gb, targetGB: m.traffic_target_gb }),
   };
 }
 
@@ -470,18 +484,24 @@ export default {
         ? Date.parse(String(fresh.last_checkin_at).replace(' ', 'T') + '+08:00') : 0;
       const staleRecord = !Number.isFinite(lastCheckinMs) || Date.now() - lastCheckinMs > 30 * 60e3;
       const checkinIp = cleanIp(req.headers.get('cf-connecting-ip'));
+      const rt = realTrafficFields(b);
       if (commands.length || fresh.config_pending || staleRecord || (checkinIp && checkinIp !== fresh.public_ip)
         || (reportedVer && reportedVer !== fresh.agent_version)
+        || (rt.paused !== null && rt.paused !== fresh.real_traffic_paused)
         || Number(fresh.checkin_interval_minutes) !== quota.checkin_minutes) {
         await env.DB.prepare(`UPDATE machines SET last_checkin_at=?,
           checkin_interval_minutes=?, agent_version=COALESCE(NULLIF(?,''),agent_version),
           site_version=COALESCE(?,site_version), public_ip=COALESCE(?,public_ip),
+          real_traffic_paused=COALESCE(?,real_traffic_paused),
+          real_traffic_mbps=COALESCE(?,real_traffic_mbps),
+          real_traffic_resume_at=?, last_real_traffic_at=COALESCE(?,last_real_traffic_at),
           config_pending=0, pending_since=NULL WHERE id=?`)
           .bind(beijingString(), quota.checkin_minutes, reportedVer,
-            numOrNull(b.site_version), checkinIp || null, m.id).run();
+            numOrNull(b.site_version), checkinIp || null,
+            rt.paused, rt.mbps, rt.resumeAt, rt.lastRealAt, m.id).run();
       }
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.29',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.30',
         config: {
           site_enabled: !!fresh.site_enabled, dev_enabled: !!fresh.dev_enabled,
           traffic_enabled: !!fresh.traffic_enabled, monitor_enabled: !!fresh.monitor_enabled,
@@ -489,7 +509,7 @@ export default {
           defer_nonurgent: quota.defer_nonurgent, pace_tier: quota.pace_tier,
           max_syncs_per_day: quota.max_syncs_per_machine_per_day,
           checkin_minutes: quota.checkin_minutes,
-          traffic_plan: trafficPlan({ machineId: fresh.id, monthOutGB: fresh.month_out_gb }),
+          traffic_plan: trafficPlan({ machineId: fresh.id, monthOutGB: fresh.month_out_gb, targetGB: fresh.traffic_target_gb }),
           recheck_country: !!fresh.country_recheck_pending,
         },
       });
@@ -578,6 +598,9 @@ export default {
         site_version=COALESCE(?,site_version), timer_enabled=COALESCE(?,timer_enabled),
         timer_next_run=COALESCE(NULLIF(?,''),timer_next_run), timer_last_run=COALESCE(NULLIF(?,''),timer_last_run),
         last_task_result=COALESCE(NULLIF(?,''),last_task_result), public_ip=COALESCE(?,public_ip),
+        real_traffic_paused=COALESCE(?,real_traffic_paused),
+        real_traffic_mbps=COALESCE(?,real_traffic_mbps),
+        real_traffic_resume_at=?, last_real_traffic_at=COALESCE(?,last_real_traffic_at),
         last_sync_at=?, last_sync_event=?, syncs_today=?, syncs_day=?,
         config_pending=0, pending_since=NULL WHERE id=?`)
         .bind(arch, b.cpu_cores ?? m.cpu_cores, b.ram_mb ?? m.ram_mb,
@@ -594,6 +617,8 @@ export default {
           numOrNull(b.site_version), typeof b.timer_enabled === 'boolean' ? (b.timer_enabled ? 1 : 0) : null,
           sanitizeOsText(b.timer_next_run, 80), sanitizeOsText(b.timer_last_run, 80),
           sanitizeOsText(b.last_task_result, 500), geoIp || null,
+          realTrafficFields(b).paused, realTrafficFields(b).mbps,
+          realTrafficFields(b).resumeAt, realTrafficFields(b).lastRealAt,
           beijingString(), syncEvent,
           syncsToday + 1, day, m.id).run();
       const quota = await quotaState(env);
@@ -606,7 +631,7 @@ export default {
         const reportedVer = sanitizeOsText(b.agent_version, 20) || cur.agent_version || '';
         if (quota.monitor_on && cur.site_enabled
           && String(cur.site_status || '').includes('未启动服务')
-          && reportedVer !== 'v1.0.29') {
+          && reportedVer !== 'v1.0.30') {
           const existing = await env.DB.prepare(
             "SELECT id FROM tasks WHERE machine_id=? AND type='site_deploy' AND status IN ('pending','dispatched') LIMIT 1"
           ).bind(m.id).first();
@@ -693,7 +718,7 @@ export default {
       const commands = await dispatchCommands(env, m, quota.monitor_on);
       const fresh = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(m.id).first();
       return json({
-        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.29',
+        ok: true, paused: !quota.monitor_on, commands, agent_version: 'v1.0.30',
         config: {
           timezone: normalizeTimezone(fresh.timezone),
           timer_calendar: timerCalendarLines(fresh.timezone),
@@ -704,7 +729,7 @@ export default {
           defer_nonurgent: quota.defer_nonurgent, pace_tier: quota.pace_tier,
           max_syncs_per_day: quota.max_syncs_per_machine_per_day,
           checkin_minutes: quota.checkin_minutes,
-          traffic_plan: trafficPlan({ machineId: fresh.id, monthOutGB: fresh.month_out_gb }),
+          traffic_plan: trafficPlan({ machineId: fresh.id, monthOutGB: fresh.month_out_gb, targetGB: fresh.traffic_target_gb }),
           recheck_country: !!fresh.country_recheck_pending,
           language: resolveLanguage({ languageCode: fresh.language_code,
             countryMatch: resolveCountry({ countryMode: fresh.country_mode,
@@ -756,7 +781,7 @@ export default {
       const regions = groupMachinesByRegion(views, regionOrder)
         .map((g) => ({ key: g.key, provider: g.provider, name: g.name, name_en: g.name_en, code: g.code, country: g.country,
           machine_ids: g.machines.map((x) => x.id) }));
-      return json({ version: 'v1.0.29', app_name: await appName(env), machines: views, regions,
+      return json({ version: 'v1.0.30', app_name: await appName(env), machines: views, regions,
         region_order: regionOrder, quota: await quotaState(env),
         tunnel_auto: await (async () => { const tc = await tunnelConfig(env, url.hostname);
           const s = await allSettings(env);
@@ -939,6 +964,15 @@ export default {
         if (!baseDate) return json({ error: 'alive_days_manual must be an integer 1-36500' }, 400);
         await env.DB.prepare('UPDATE machines SET alive_base_date=? WHERE id=?')
           .bind(baseDate, settings[1]).run();
+      }
+      if ('traffic_target_gb' in b) {
+        // 月流量目标：null/空=系统默认（随机 500~1000GB），
+        // 手动填整数 GB（1~10000）；非法拒绝且不覆盖旧值。
+        // 保存后规划器立刻按新目标重算，下次签到下发小管家。
+        const target = normalizeTrafficTargetGB(b.traffic_target_gb);
+        if (target === undefined) return json({ error: 'traffic_target_gb must be an integer 1-10000 GB or null for system default' }, 400);
+        await env.DB.prepare('UPDATE machines SET traffic_target_gb=? WHERE id=?')
+          .bind(target, settings[1]).run();
       }
       if ('speed_cap_mbps' in b) {
         const m = await env.DB.prepare('SELECT * FROM machines WHERE id=?').bind(settings[1]).first();

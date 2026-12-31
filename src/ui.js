@@ -261,7 +261,7 @@ export function panelHtml() {
   <div class="muted">默认美式英文 en-US；你选的优先于国家建议，选完自动保存。</div>
   <div id="lang-opts"></div>
 </div>
-<footer>Oracle实例闲置管家 v1.0.29</footer>
+<footer>Oracle实例闲置管家 v1.0.30</footer>
 <div class="modal-mask" id="delete-mask"><div class="modal" role="alertdialog" aria-modal="true">
   <h3>删除这台机器？</h3>
   <div class="muted" id="delete-text"></div>
@@ -502,6 +502,14 @@ function detailHtml(m){
    '<div style="margin-top:10px"><b style="font-size:21px">'+fmtTraffic(p.usedGB)+'</b> <span class="muted">/ 本月目标 '+p.targetGB+' GB（UTC 自然月，北京时间每月 1 日 08:00 重置）</span></div>'+
   '<div class="bar"><i style="width:'+p.percent+'%"></i></div>'+
   '<div class="muted">已用 '+p.percent+'% · 还差 '+p.remainGB+' GB · '+esc(p.status)+' · 接近上限自动停大任务</div>'+
+  '<div class="row"><span>月流量目标</span><span>'+(m.traffic_target_gb?('手动调整 '+m.traffic_target_gb+' GB'):('系统默认（随机 500~1000 GB，本月 '+p.targetGB+' GB）'))+'</span></div>'+
+  '<div class="seg" style="margin:4px 0 8px">'+
+  '<button data-target-mode="system" data-machine="'+m.id+'" class="'+(m.traffic_target_gb?'':'on')+'">系统默认</button>'+
+  '<button data-target-mode="manual" data-machine="'+m.id+'" class="'+(m.traffic_target_gb?'on':'')+'">手动调整</button></div>'+
+  '<div class="row" data-target-manual="'+m.id+'"'+(m.traffic_target_gb?'':' hidden')+'><span>手动目标（GB/月）</span><span class="alive-edit">'+
+  '<input type="number" min="1" max="10000" step="1" data-target-input="'+m.id+'" value="'+(m.traffic_target_gb||p.targetGB)+'">'+
+  '<button class="ghost" data-target-save="'+m.id+'">保存</button></span></div>'+
+  '<p class="muted">保存后规划器立刻按新目标重算：剩余目标分到月底剩余天数（每5天校准、单日随机），月底前跑完；下次签到下发小管家。</p>'+
   (m.traffic_plan?('<div class="row"><span>5天节点（第'+m.traffic_plan.segment.fromDay+'~'+m.traffic_plan.segment.toDay+'天）</span><span>计划累计 '+m.traffic_plan.plannedToTodayGB+' GB · 实际 '+m.traffic_plan.usedGB+' GB · '+(m.traffic_plan.deviationGB<0?'少跑 '+Math.abs(m.traffic_plan.deviationGB)+' GB，后面多跑':'多跑 '+m.traffic_plan.deviationGB+' GB，后面少跑')+'</span></div>'+
   '<div class="row"><span>今日计划（'+esc(m.traffic_plan.todayKind)+'）</span><span>约 '+m.traffic_plan.todayBudgetGB+' GB · 日均基准 '+m.traffic_plan.baseDailyGB+' GB · 随机因子 ×'+m.traffic_plan.todayFactor+' · 启动约 UTC '+esc(m.traffic_plan.randomStartUtc)+' · 约 '+m.traffic_plan.randomDurationMin+' 分钟 · 限速约 '+m.traffic_plan.randomSpeedMbps+' Mbps</span></div>'+
   '<p class="muted">月目标分到全月，每5天统计校准：剩余目标÷剩余天数重算日均；单日量对数正态随机（安静日/爆发日），启动/时长/速度都随机，无固定规律。真实任务流量为准，不刷假流量，达上限停大任务。</p>'):'')+'</section>'+
@@ -511,6 +519,7 @@ function detailHtml(m){
   '<div class="row"><span>今日完成 / 失败</span><span>'+(m.tasks_done_today??'待同步')+' / '+(m.tasks_failed_today??'待同步')+'</span></div>'+
   '<div class="row"><span>本地定时器</span><span>'+(m.timer_enabled===1||m.timer_enabled===true?'已启用 ✓':m.timer_enabled===0||m.timer_enabled===false?'未启用（下次签到/同步自动补装）':'待小管家上报（升级后同步显示）')+'</span></div>'+
   '<div class="row"><span>自动签到</span><span>'+(m.last_checkin_at?('每 '+(m.checkin_interval_minutes||5)+' 分钟取排队命令自动执行 · 上次签到 '+esc(m.last_checkin_at)+' 北京时间'):'尚未签到（旧版小管家升级后自动开启，之后不用手动同步）')+'</span></div>'+
+  '<div class="row"><span>真实流量优先</span><span>'+(m.real_traffic_paused===1||m.real_traffic_paused===true?('暂停计划任务中：检测到真实流量约 '+(m.real_traffic_mbps??'—')+' Mbps，节点/网站优先；真实流量停止满 30 分钟后自动恢复'+(m.real_traffic_resume_at?('（最早 '+esc(m.real_traffic_resume_at)+' 北京时间）'):'')+(m.last_real_traffic_at?(' · 最近真实流量 '+esc(m.last_real_traffic_at)+' 北京时间'):'')):m.real_traffic_paused===0||m.real_traffic_paused===false?('正常：无真实流量占用，计划任务照常（最近采样 '+(m.real_traffic_mbps??0)+' Mbps，超 1 Mbps 自动暂停，停满 30 分钟恢复）'):'待小管家上报（升级后签到显示）')+'</span></div>'+
   '<div class="row"><span>下次任务</span><span>北京时间 '+esc(m.next_task_beijing||'')+' 起（+0~30 分钟随机延迟，UTC 白天窗口）；北京时间 08:00~15:30 不跑任务（签到照常取命令）</span></div>'+
   (m.timer_last_run?'<div class="row"><span>定时器上次触发</span><span class="muted">'+esc(m.timer_last_run)+'</span></div>':'')+
   '<div class="row"><span>上次任务结果</span><span class="muted">'+esc(m.last_task_result||'暂无（任务跑完同步后显示）')+'</span></div>'+
@@ -557,7 +566,7 @@ function openDetail(id,keepScroll){
   $('#home-view').hidden=true; $('#settings-view').hidden=true;
   $('#detail-back').onclick=closeDetail;
   $('#detail-refresh').onclick=()=>ptrRefresh();
-  bindSwitches(); bindDeploy(); bindAliveSave(); bindCountry(); bindLang(); bindRegionSave(); bindGeoSave(); bindDeleteMachine(m);
+  bindSwitches(); bindDeploy(); bindAliveSave(); bindTrafficTarget(); bindCountry(); bindLang(); bindRegionSave(); bindGeoSave(); bindDeleteMachine(m);
   window.scrollTo(0,keepScroll?__y:0);
 }
 function closeDetail(){
@@ -684,6 +693,30 @@ function bindSwitches(){
       if(m) m[sw.dataset.switch]=sw.checked?1:0;
       toast('已立即保存，下次签到时机器生效（几分钟内）'); }
     catch(e){ sw.checked=!sw.checked; toast('保存失败，已恢复'); }
+  });
+}
+function bindTrafficTarget(){
+  document.querySelectorAll('[data-target-mode]').forEach(b=>b.onclick=async()=>{
+    const mid=b.dataset.machine;
+    if(b.dataset.targetMode==='manual'){
+      const box=document.querySelector('[data-target-manual="'+mid+'"]');
+      if(box) box.hidden=false;
+      b.parentElement.querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));
+      const input=document.querySelector('[data-target-input="'+mid+'"]');
+      if(input){ input.focus(); input.select(); }
+      return;
+    }
+    try{ await api('/api/machines/'+mid+'/settings',{method:'PATCH',body:JSON.stringify({traffic_target_gb:null})});
+      toast('已切回系统默认（随机 500~1000 GB），规划已重算'); load(); }
+    catch(e){ toast('保存失败：'+e.message); }
+  });
+  document.querySelectorAll('[data-target-save]').forEach(b=>b.onclick=async()=>{
+    const input=document.querySelector('[data-target-input="'+b.dataset.targetSave+'"]');
+    const gb=Number(input.value);
+    if(!Number.isInteger(gb)||gb<1||gb>10000){ toast('月目标填 1~10000 的整数 GB'); return; }
+    try{ await api('/api/machines/'+b.dataset.targetSave+'/settings',{method:'PATCH',body:JSON.stringify({traffic_target_gb:gb})});
+      toast('月目标已保存 '+gb+' GB，规划已按月底重算'); load(); }
+    catch(e){ toast('保存失败：'+e.message); }
   });
 }
 function bindAliveSave(){
@@ -815,7 +848,7 @@ $('#manual-count-save').onclick=async()=>{
 // 弹出层打开/排序拖动/横滑时不触发。松开后查 /api/machines 版本号，
 // 有新版整页加载新版（不用退出重进），无新版只刷新数据。
 // 桌面手动刷新走同一逻辑；版本变化时顶部胶囊提示约 2.5 秒。
-const PANEL_VERSION='v1.0.29';
+const PANEL_VERSION='v1.0.30';
 var ptrEl=document.getElementById('ptr'),ptrTxt=document.getElementById('ptrTxt');
 
 // 左边缘右滑返回（照 vps-panel-cf）：详情/设置页 1:1 跟手、首页视差
